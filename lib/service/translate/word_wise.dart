@@ -10,14 +10,16 @@ bool isTranslationFailure(String value) =>
             caseSensitive: false)
         .hasMatch(value.trim());
 
-typedef _Hint = ({String translation, String? level, int count});
+// `base` is the dictionary form, present only when it differs from the word.
+typedef _Hint = ({String translation, String? level, String? base, int count});
 
 // Conservative native API batches fit all three providers' array/body limits.
-Iterable<List<String>> translationChunks(List<String> texts) sync* {
+Iterable<List<String>> translationChunks(List<String> texts,
+    {int maxTexts = 50, int maxChars = 4500}) sync* {
   var chunk = <String>[], chars = 0;
   for (final text in texts) {
     if (chunk.isNotEmpty &&
-        (chunk.length == 50 || chars + text.length > 4500)) {
+        (chunk.length >= maxTexts || chars + text.length > maxChars)) {
       yield chunk;
       chunk = [];
       chars = 0;
@@ -43,7 +45,12 @@ List<String> orderedTranslations(
 class WordWiseText {
   WordWiseText(this.source, String translated) {
     final segments =
-        <({String original, String? translation, String? level})>[];
+        <({
+      String original,
+      String? translation,
+      String? level,
+      String? base
+    })>[];
     try {
       final decoded = jsonDecode(translated);
       if (decoded is! List || decoded.isEmpty) throw const FormatException();
@@ -57,27 +64,35 @@ class WordWiseText {
         segments.add((
           original: pair[0] as String,
           translation: pair[1] as String,
-          level: pair.length > 2 ? pair[2]?.toString() : null
+          level: pair.length > 2 ? pair[2]?.toString() : null,
+          base: pair.length > 3 ? pair[3]?.toString() : null
         ));
       }
     } catch (_) {
       segments.clear();
-      final pattern = RegExp(r'\[([^\[\]|]+)\|([^\[\]|]*)(?:\|([^\[\]|]*))?\]');
+      final pattern = RegExp(
+          r'\[([^\[\]|]+)\|([^\[\]|]*)(?:\|([^\[\]|]*))?(?:\|([^\[\]|]*))?\]');
       var end = 0;
       for (final match in pattern.allMatches(translated)) {
         segments.add((
           original: translated.substring(end, match.start),
           translation: null,
-          level: null
+          level: null,
+          base: null
         ));
-        segments.add(
-            (original: match[1]!, translation: match[2]!, level: match[3]));
+        segments.add((
+          original: match[1]!,
+          translation: match[2]!,
+          level: match[3],
+          base: match[4]
+        ));
         end = match.end;
       }
       segments.add((
         original: translated.substring(end),
         translation: null,
-        level: null
+        level: null,
+        base: null
       ));
     }
     final reconstructed = segments.map((s) => s.original).join(' ');
@@ -98,6 +113,7 @@ class WordWiseText {
         _hints[index] = (
           translation: segment.translation!,
           level: segment.level,
+          base: _usefulBase(segment.original, segment.base),
           count: count
         );
       }
@@ -107,6 +123,14 @@ class WordWiseText {
   WordWiseText._(this.source, this.sourceMatches, Map<int, _Hint> hints) {
     _hints.addAll(hints);
   }
+  static String? _usefulBase(String word, String? base) {
+    final value = base?.trim() ?? '';
+    final key = vocabularyWordKey(value);
+    return key.isEmpty || value.length > 80 || key == vocabularyWordKey(word)
+        ? null
+        : value;
+  }
+
   final String source;
   late final bool sourceMatches;
   final _hints = <int, _Hint>{};
@@ -129,6 +153,7 @@ class WordWiseText {
       _hints.map((index, hint) => MapEntry(index, (
             translation: hint.translation,
             level: levels[vocabularyWordKey(tokens[index][0]!)] ?? hint.level,
+            base: hint.base,
             count: hint.count
           ))));
   String get markedText {
@@ -144,8 +169,11 @@ class WordWiseText {
           .replaceAll('[', '(')
           .replaceAll(']', ')')
           .replaceAll('|', '/');
-      result.write(
-          '[$word|$translation${hint.level == null ? '' : '|${hint.level}'}]');
+      final base = hint.base == null ? '' : '|${hint.base}';
+      final level = hint.level == null && base.isEmpty
+          ? ''
+          : '|${hint.level ?? ''}';
+      result.write('[$word|$translation$level$base]');
       cursor = end;
       i += hint.count - 1;
     }

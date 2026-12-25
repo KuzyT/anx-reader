@@ -89,6 +89,7 @@ void main() {
     expect(text, contains('[word||0]'));
     expect(text, contains('a {sentence}'));
     expect(text, contains('annotate every word'));
+    expect(text, contains('[went|пошёл|a1|go]'));
   });
   test('explicit word pronunciation never advances book narration', () async {
     SharedPreferences.setMockInitialValues({});

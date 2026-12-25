@@ -8,7 +8,9 @@ part 'ai_provider.g.dart';
 enum AiProtocol {
   openai('openai'),
   claude('claude'),
-  gemini('gemini');
+  gemini('gemini'),
+  // OpenAI through the user's ChatGPT plan, see ChatGptAccount.
+  chatgpt('chatgpt');
 
   const AiProtocol(this.code);
   final String code;

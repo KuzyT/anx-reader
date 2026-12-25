@@ -3,6 +3,7 @@ import 'package:anx_reader/dao/vocabulary.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/vocabulary.dart';
 import 'package:anx_reader/page/reading_page.dart';
+import 'package:anx_reader/page/vocabulary_review_page.dart';
 import 'package:anx_reader/service/book.dart';
 import 'package:anx_reader/service/vocabulary/anki_export.dart';
 import 'package:anx_reader/utils/save_file_to_download.dart';
@@ -207,6 +208,15 @@ class _VocabularyPageState extends ConsumerState<VocabularyPage> {
     final l = L10n.of(context);
     return Scaffold(
         appBar: AppBar(title: Text(l.vocabularyTitle), actions: [
+          TextButton.icon(
+              onPressed: () async {
+                await Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const VocabularyReviewPage()));
+                _refresh();
+                await epubPlayerKey.currentState?.refreshVocabulary();
+              },
+              icon: const Icon(Icons.school_outlined),
+              label: Text(l.vocabularyReview)),
           IconButton(
               onPressed: _exporting ? null : _export,
               tooltip: l.vocabularyExport,

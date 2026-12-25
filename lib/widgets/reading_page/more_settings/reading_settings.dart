@@ -17,6 +17,7 @@ import 'package:anx_reader/page/settings_page/subpage/fonts.dart';
 import 'package:anx_reader/service/translate/word_wise.dart';
 import 'package:anx_reader/widgets/common/anx_segmented_button.dart';
 import 'package:anx_reader/widgets/reading_page/ai_status_overlay.dart';
+import 'package:anx_reader/widgets/reading_page/translate_ahead_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:iconsx_plus/iconsx_plus.dart';
 import 'package:flutter_colorpicker/flutter_colorpicker.dart';
@@ -1677,6 +1678,16 @@ class _ReadingMoreSettingsState extends State<ReadingMoreSettings> {
                   onPressed: () => showInterlinearSettingsDialog(),
                   icon: const Icon(Icons.tune),
                   label: const Text('Interlinear settings'),
+                ),
+              ),
+            ]),
+            Row(children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => showTranslateAheadDialog(
+                      context, epubPlayerKey.currentState!),
+                  icon: const Icon(Icons.download_outlined),
+                  label: Text(L10n.of(context).translateAheadTitle),
                 ),
               ),
             ]),

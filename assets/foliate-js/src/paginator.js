@@ -1159,6 +1159,30 @@ export class Paginator extends HTMLElement {
     this.#styleMap.set(doc, [before, after])
     this.#applyStylesToDocument(doc)
   }
+  // Render a section off-screen (innerText needs layout), read it and release it.
+  async readSection(index, callback) {
+    const section = this.sections[index]
+    const src = await loadSectionInOrder(this.#sectionLoads, section)
+    const iframe = document.createElement('iframe')
+    try {
+      if (typeof src !== 'string') return null
+      iframe.setAttribute('sandbox', 'allow-same-origin')
+      iframe.style.cssText = 'position:fixed;left:-10000px;top:0;width:600px;height:800px;border:0;pointer-events:none'
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error('Section load timed out')), 30000)
+        iframe.addEventListener('load', () => { clearTimeout(timeout); resolve() }, { once: true })
+        iframe.src = src
+        document.body.append(iframe)
+      })
+      const doc = iframe.contentDocument
+      if (!doc?.body) throw new Error('Section document unavailable')
+      this.#installStyleElements(doc)
+      return callback(doc)
+    } finally {
+      iframe.remove()
+      section.unload?.()
+    }
+  }
   async #prepareChapterPreview(direction) {
     const index = this.#adjacentIndex(direction)
     const origin = this.#view

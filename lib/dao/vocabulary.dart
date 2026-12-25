@@ -109,6 +109,27 @@ class VocabularyDao {
         .toList();
   }
 
+  /// One card per learning word, the longest unreviewed words first.
+  Future<List<VocabularyCard>> reviewCards({int limit = 10}) async {
+    final db = await DBHelper().database;
+    final rows = await db.rawQuery(
+        'SELECT c.*, w.word, w.source_lang, w.status FROM tb_vocabulary_words w '
+        'JOIN tb_vocabulary_cards c ON c.id = (SELECT id FROM tb_vocabulary_cards '
+        "WHERE word_id = w.id AND TRIM(translation) != '' ORDER BY updated_at DESC, id LIMIT 1) "
+        'WHERE w.status = ? ORDER BY w.updated_at, w.id LIMIT ?',
+        [VocabularyStatus.learning.code, limit]);
+    return rows.map(VocabularyCard.new).toList();
+  }
+
+  /// Moves a remembered word to the end of the review queue.
+  // shortcut: a queue without intervals, add due dates if reviews feel too frequent.
+  Future<void> markReviewed(String wordId) async {
+    final db = await DBHelper().database;
+    await db.update('tb_vocabulary_words',
+        {'updated_at': DateTime.now().toIso8601String()},
+        where: 'id = ?', whereArgs: [wordId]);
+  }
+
   Future<void> setStatus(String wordId, VocabularyStatus status) async {
     final db = await DBHelper().database;
     if (status == VocabularyStatus.learning) {

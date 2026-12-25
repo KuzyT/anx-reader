@@ -178,6 +178,7 @@ void main() {
                       onPressed: () => showVocabularyWordDialog(context,
                               book: Book.mock(),
                               word: 'Olá',
+                              base: source == LangListEnum.auto ? '' : 'Oi',
                               translation: '',
                               contextText: 'Olá, mundo!',
                               chapter: 'Chapter',
@@ -228,6 +229,7 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
       final card = (await tester.runAsync(() => vocabularyDao.cards()))!.single;
       expect(card.translation, 'привет');
+      expect(card.word, 'Oi', reason: 'saved by its dictionary form');
       expect(card.contextText, 'Olá, mundo!');
       expect(card.status, VocabularyStatus.learning);
     } finally {

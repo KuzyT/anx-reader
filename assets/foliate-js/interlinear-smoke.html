@@ -228,6 +228,23 @@ try {
   await new Promise(resolve => setTimeout(resolve, 350))
   check(configCalls === 2 && config.p.querySelectorAll('rt').length === 2, 'translation resumes after configuration and page relocation')
   config.translator.destroy(); config.frame.remove()
+  const formTaps = []
+  const forms = await fixture(async (name, payload) => {
+    if (name === 'onVocabularyWordTap') { formTaps.push(payload); return null }
+    return name === 'translateBatch'
+      ? JSON.stringify(['[Falou|сказал|a1|falar] e [falava|говорил|a1|falar], [olá|привет|a1]!'])
+      : '{}'
+  }, '<p>Falou e falava, olá!</p>')
+  await forms.translator.setTranslationMode(TranslationMode.INTERLINEAR)
+  const formHints = () => [...forms.p.querySelectorAll('rt')].map(rt => rt.textContent).join()
+  check(formHints() === 'сказал,говорил,привет', 'hints with a dictionary form are rendered')
+  forms.p.querySelector('rt').dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  check(formTaps.length === 1 && formTaps[0].word === 'Falou' && formTaps[0].base === 'falar', 'tap reports the dictionary form')
+  forms.translator.setVocabularyStatuses({ falar: 'known' })
+  check(formHints() === 'привет', 'one known dictionary form hides all its forms')
+  forms.translator.setVocabularyStatuses({ falou: 'known' })
+  check(formHints() === 'говорил,привет', 'marks saved for an exact form still work')
+  forms.translator.destroy(); forms.frame.remove()
   const priorityCalls = []
   const priority = await fixture(async (name, texts) => {
     if (name !== 'translateBatch') return '{}'

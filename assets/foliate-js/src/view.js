@@ -630,6 +630,11 @@ export class View extends HTMLElement {
   }
   
   // Translation control methods
+  async getSectionTexts(index, prepare) {
+    // Fixed layouts have no readSection; null means the text is unavailable.
+    return await this.renderer.readSection?.(index, doc => this.#translator.textsOf(doc, prepare)) ?? null
+  }
+
   transformSourceDocument(doc, callback) {
     this.#translator.transformSourceDocument(doc, callback)
   }

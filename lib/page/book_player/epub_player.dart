@@ -37,6 +37,7 @@ import 'package:anx_reader/service/ai/index.dart';
 import 'package:anx_reader/service/ai/prompt_generate.dart';
 import 'package:anx_reader/service/translate/index.dart';
 import 'package:anx_reader/service/translate/ai.dart';
+import 'package:anx_reader/service/translate/translate_ahead.dart';
 import 'package:anx_reader/service/translate/word_wise.dart';
 import 'package:anx_reader/service/book_player/book_player_server.dart';
 import 'package:anx_reader/service/ai_translation_status_service.dart';
@@ -351,6 +352,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     }
 
     final word = text('word', 240),
+        base = text('base', 240) ?? '',
         translation = text('translation', 2000),
         contextText = text('contextText', 12000),
         position = text('cfi', 2048);
@@ -367,6 +369,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
       final source = await showVocabularyWordDialog(context,
           book: widget.book,
           word: word,
+          base: base,
           translation: translation,
           contextText: contextText,
           chapter: chapterTitle,
@@ -1013,7 +1016,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     if (markedText.isEmpty) return result;
 
     final markerPattern =
-        RegExp(r'\[([^\[\]\|]+)\|([^\[\]\|]*)(?:\|([^\[\]\|]*))?\]');
+        RegExp(
+        r'\[([^\[\]\|]+)\|([^\[\]\|]*)(?:\|([^\[\]\|]*))?(?:\|[^\[\]\|]*)?\]');
     for (final match in markerPattern.allMatches(markedText)) {
       final originalWord = (match.group(1) ?? '').trim();
       final translatedWord = (match.group(2) ?? '').trim();
@@ -1990,200 +1994,268 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
       },
     );
     controller.addJavaScriptHandler(
-      handlerName: 'translateBatch',
-      callback: (args) async {
-        final texts = (jsonDecode(args[0] as String) as List).cast<String>();
-        final level = args.length > 1 ? args[1] as String : 'full';
-        final pageInfo = args.length > 2 ? args[2] as String : '';
-        final service = Prefs().fullTextTranslateService;
-        final from = _resolveBookSourceLanguage(),
-            to = Prefs().fullTextTranslateTo;
-        final bookId = widget.book.id;
-        final wordWise = level != 'full';
-        final key = _cacheLevel(wordWise ? _wordWiseCacheLevel : 'full',
-            from: from, to: to, service: service);
-        bool current() =>
-            mounted &&
-            key == _cacheLevel(wordWise ? _wordWiseCacheLevel : 'full');
-        List<String> ordered(Map<String, String> cache) =>
-            texts.map((text) => cache[text] ?? '__ANX_RETRY__').toList();
-        var hasSlot = false;
-        try {
-          // Warm cache bypasses busy provider workers entirely.
-          var cached = await _readCachedTranslations(bookId, key, texts,
-              wordWise: wordWise);
-          if (!mounted || !current()) {
-            return jsonEncode(List.filled(texts.length, '__ANX_CANCELLED__'));
+        handlerName: 'translateBatch', callback: _translateBatch);
+  }
+
+  /// Cache, then provider, then repair of omitted words. Returns a JSON list.
+  Future<String> _translateBatch(List<dynamic> args) async {
+    final texts = (jsonDecode(args[0] as String) as List).cast<String>();
+    final level = args.length > 1 ? args[1] as String : 'full';
+    final pageInfo = args.length > 2 ? args[2] as String : '';
+    final service = Prefs().fullTextTranslateService;
+    final from = _resolveBookSourceLanguage(),
+        to = Prefs().fullTextTranslateTo;
+    final bookId = widget.book.id;
+    final wordWise = level != 'full';
+    final key = _cacheLevel(wordWise ? _wordWiseCacheLevel : 'full',
+        from: from, to: to, service: service);
+    bool current() =>
+        mounted &&
+        key == _cacheLevel(wordWise ? _wordWiseCacheLevel : 'full');
+    List<String> ordered(Map<String, String> cache) =>
+        texts.map((text) => cache[text] ?? '__ANX_RETRY__').toList();
+    var hasSlot = false;
+    try {
+      // Warm cache bypasses busy provider workers entirely.
+      var cached = await _readCachedTranslations(bookId, key, texts,
+          wordWise: wordWise);
+      if (!mounted || !current()) {
+        return jsonEncode(List.filled(texts.length, '__ANX_CANCELLED__'));
+      }
+      if (texts.every(cached.containsKey)) {
+        return jsonEncode(ordered(cached));
+      }
+      if ([
+            TranslateService.microsoftApi,
+            TranslateService.googleApi,
+            TranslateService.deepl
+          ].contains(service) &&
+          (service.provider.getConfig()['api_key']?.toString() ?? '')
+              .trim()
+              .isEmpty) {
+        final message = L10n.of(context)
+            .translationProviderNeedsKey(service.getLabel(context));
+        if (_reportedTranslationConfiguration != service.name) {
+          _reportedTranslationConfiguration = service.name;
+          AnxToast.show(message, duration: 8000);
+          AiTranslationStatusService().setError(message);
+          AiTranslationStatusService()
+              .addLog(message: message, isError: true);
+        }
+        return jsonEncode(texts
+            .map((text) => cached[text] ?? '__ANX_CONFIG_REQUIRED__')
+            .toList());
+      }
+      _reportedTranslationConfiguration = null;
+      while (_activeTranslationWorkers >=
+          _maxTranslationWorkers.clamp(1, 10)) {
+        final waiter = Completer<void>();
+        _translationWaitQueue.add(waiter);
+        await waiter.future;
+        if (!current()) {
+          // This request takes no slot, so pass the wake-up on.
+          if (_translationWaitQueue.isNotEmpty) {
+            _translationWaitQueue.removeAt(0).complete();
           }
-          if (texts.every(cached.containsKey)) {
-            return jsonEncode(ordered(cached));
-          }
-          if ([
-                TranslateService.microsoftApi,
-                TranslateService.googleApi,
-                TranslateService.deepl
-              ].contains(service) &&
-              (service.provider.getConfig()['api_key']?.toString() ?? '')
-                  .trim()
-                  .isEmpty) {
-            final message = L10n.of(context)
-                .translationProviderNeedsKey(service.getLabel(context));
-            if (_reportedTranslationConfiguration != service.name) {
-              _reportedTranslationConfiguration = service.name;
-              AnxToast.show(message, duration: 8000);
-              AiTranslationStatusService().setError(message);
-              AiTranslationStatusService()
-                  .addLog(message: message, isError: true);
-            }
-            return jsonEncode(texts
-                .map((text) => cached[text] ?? '__ANX_CONFIG_REQUIRED__')
-                .toList());
-          }
-          _reportedTranslationConfiguration = null;
-          while (_activeTranslationWorkers >=
-              _maxTranslationWorkers.clamp(1, 10)) {
-            final waiter = Completer<void>();
-            _translationWaitQueue.add(waiter);
-            await waiter.future;
-            if (!current()) {
-              // This request takes no slot, so pass the wake-up on.
-              if (_translationWaitQueue.isNotEmpty) {
-                _translationWaitQueue.removeAt(0).complete();
-              }
-              return jsonEncode(List.filled(texts.length, '__ANX_CANCELLED__'));
-            }
-          }
-          _activeTranslationWorkers++;
-          hasSlot = true;
-          // Another request may have completed while this one waited.
-          cached = await _readCachedTranslations(bookId, key, texts,
-              wordWise: wordWise);
-          final missing =
-              texts.where((text) => !cached.containsKey(text)).toSet().toList();
-          if (!current()) {
-            return jsonEncode(List.filled(texts.length, '__ANX_CANCELLED__'));
-          }
-          if (missing.isEmpty) return jsonEncode(ordered(cached));
-          final completed = <String, String>{}, failures = <String, String>{};
-          if (wordWise && service != TranslateService.ai) {
-            final result = await _translateWordWiseWithNonAi(
-                texts: missing,
-                service: service,
-                from: from,
-                to: to,
-                pageInfo: pageInfo);
-            if (!current()) {
-              return jsonEncode(List.filled(texts.length, '__ANX_CANCELLED__'));
-            }
-            await translationCacheDao.insertTranslations(
-                bookId,
-                _cacheLevel(_wordWiseWordCacheLevel,
-                    from: from, to: to, service: service),
-                _encodeWordCacheUpdates(result.wordCacheUpdates));
-            for (final entry in result.sentenceTranslations.entries) {
-              if (isTranslationFailure(entry.value)) {
-                failures[entry.key] = entry.value;
-              } else {
-                completed[entry.key] = entry.value;
-              }
-            }
-            if (current()) {
-              _scheduleAiWordLevelRefinement(result.wordsNeedingLevelRefine);
-            }
+          return jsonEncode(List.filled(texts.length, '__ANX_CANCELLED__'));
+        }
+      }
+      _activeTranslationWorkers++;
+      hasSlot = true;
+      // Another request may have completed while this one waited.
+      cached = await _readCachedTranslations(bookId, key, texts,
+          wordWise: wordWise);
+      final missing =
+          texts.where((text) => !cached.containsKey(text)).toSet().toList();
+      if (!current()) {
+        return jsonEncode(List.filled(texts.length, '__ANX_CANCELLED__'));
+      }
+      if (missing.isEmpty) return jsonEncode(ordered(cached));
+      final completed = <String, String>{}, failures = <String, String>{};
+      if (wordWise && service != TranslateService.ai) {
+        final result = await _translateWordWiseWithNonAi(
+            texts: missing,
+            service: service,
+            from: from,
+            to: to,
+            pageInfo: pageInfo);
+        if (!current()) {
+          return jsonEncode(List.filled(texts.length, '__ANX_CANCELLED__'));
+        }
+        await translationCacheDao.insertTranslations(
+            bookId,
+            _cacheLevel(_wordWiseWordCacheLevel,
+                from: from, to: to, service: service),
+            _encodeWordCacheUpdates(result.wordCacheUpdates));
+        for (final entry in result.sentenceTranslations.entries) {
+          if (isTranslationFailure(entry.value)) {
+            failures[entry.key] = entry.value;
           } else {
-            final partialKey = '$key:partial';
-            final partials = wordWise
-                ? await translationCacheDao.getTranslations(
-                    bookId, partialKey, missing)
-                : <String, String>{};
-            final fresh =
-                missing.where((text) => !partials.containsKey(text)).toList();
-            final initial = fresh.isEmpty
-                ? <String>[]
-                : await service.provider.translateBatch(fresh, from, to,
-                    level: level, pageInfo: pageInfo, ref: ref);
-            if (!current()) {
-              return jsonEncode(List.filled(texts.length, '__ANX_CANCELLED__'));
-            }
-            final initialMap = <String, String>{};
-            for (var i = 0; i < fresh.length; i++) {
-              initialMap[fresh[i]] =
-                  i < initial.length ? initial[i] : '__ANX_RETRY__';
-            }
-            for (final text in missing) {
-              final value =
-                  partials[text] ?? initialMap[text] ?? '__ANX_RETRY__';
-              if (isTranslationFailure(value)) {
-                failures[text] = value;
-                continue;
-              }
-              if (!wordWise) {
-                completed[text] = value;
-                continue;
-              }
-              var parsed = WordWiseText(text, value);
-              if (!parsed.sourceMatches) parsed = WordWiseText(text, text);
-              if (parsed.missingWords.isNotEmpty) {
-                // Keep good annotations; only request omissions with their sentence context.
-                final repairs = <String>[];
-                final words = parsed.missingWords;
-                final size = Prefs().aiBatchSize.clamp(1, 60);
-                for (var i = 0; i < words.length; i += size) {
-                  final chunk =
-                      words.sublist(i, (i + size).clamp(0, words.length));
-                  final reply = await service.provider.translateBatch(
-                      chunk, from, to,
-                      level: level,
-                      pageInfo: pageInfo,
-                      contextText: text,
-                      ref: ref);
-                  repairs.addAll(List.generate(
-                      chunk.length,
-                      (index) => index < reply.length
-                          ? reply[index]
-                          : '__ANX_RETRY__'));
-                  if (!current()) {
-                    return jsonEncode(
-                        List.filled(texts.length, '__ANX_CANCELLED__'));
-                  }
-                }
-                parsed = parsed.repair(repairs);
-              }
-              if (parsed.missingWords.isEmpty) {
-                completed[text] = parsed.markedText;
-              } else {
-                await translationCacheDao.insertTranslations(
-                    bookId, partialKey, {text: parsed.markedText});
-                failures[text] = '__ANX_PARTIAL__${parsed.markedText}';
-              }
-            }
-          }
-          if (!current()) {
-            return jsonEncode(List.filled(texts.length, '__ANX_CANCELLED__'));
-          }
-          await translationCacheDao.insertTranslations(bookId, key, completed);
-          return jsonEncode(texts
-              .map((text) =>
-                  cached[text] ??
-                  completed[text] ??
-                  failures[text] ??
-                  '__ANX_RETRY__')
-              .toList());
-        } catch (error) {
-          AnxLog.warning('Batch translation failed: $error');
-          final limited = error.toString().contains('429');
-          return jsonEncode(List.filled(
-              texts.length, limited ? '__ANX_RATE_LIMIT__' : '__ANX_RETRY__'));
-        } finally {
-          if (hasSlot) {
-            _activeTranslationWorkers--;
-            if (_translationWaitQueue.isNotEmpty) {
-              _translationWaitQueue.removeAt(0).complete();
-            }
+            completed[entry.key] = entry.value;
           }
         }
-      },
-    );
+        if (current()) {
+          _scheduleAiWordLevelRefinement(result.wordsNeedingLevelRefine);
+        }
+      } else {
+        final partialKey = '$key:partial';
+        final partials = wordWise
+            ? await translationCacheDao.getTranslations(
+                bookId, partialKey, missing)
+            : <String, String>{};
+        final fresh =
+            missing.where((text) => !partials.containsKey(text)).toList();
+        final initial = fresh.isEmpty
+            ? <String>[]
+            : await service.provider.translateBatch(fresh, from, to,
+                level: level, pageInfo: pageInfo, ref: ref);
+        if (!current()) {
+          return jsonEncode(List.filled(texts.length, '__ANX_CANCELLED__'));
+        }
+        final initialMap = <String, String>{};
+        for (var i = 0; i < fresh.length; i++) {
+          initialMap[fresh[i]] =
+              i < initial.length ? initial[i] : '__ANX_RETRY__';
+        }
+        for (final text in missing) {
+          final value =
+              partials[text] ?? initialMap[text] ?? '__ANX_RETRY__';
+          if (isTranslationFailure(value)) {
+            failures[text] = value;
+            continue;
+          }
+          if (!wordWise) {
+            completed[text] = value;
+            continue;
+          }
+          var parsed = WordWiseText(text, value);
+          if (!parsed.sourceMatches) parsed = WordWiseText(text, text);
+          if (parsed.missingWords.isNotEmpty) {
+            // Keep good annotations; only request omissions with their sentence context.
+            final repairs = <String>[];
+            final words = parsed.missingWords;
+            final size = Prefs().aiBatchSize.clamp(1, 60);
+            for (var i = 0; i < words.length; i += size) {
+              final chunk =
+                  words.sublist(i, (i + size).clamp(0, words.length));
+              final reply = await service.provider.translateBatch(
+                  chunk, from, to,
+                  level: level,
+                  pageInfo: pageInfo,
+                  contextText: text,
+                  ref: ref);
+              repairs.addAll(List.generate(
+                  chunk.length,
+                  (index) => index < reply.length
+                      ? reply[index]
+                      : '__ANX_RETRY__'));
+              if (!current()) {
+                return jsonEncode(
+                    List.filled(texts.length, '__ANX_CANCELLED__'));
+              }
+            }
+            parsed = parsed.repair(repairs);
+          }
+          if (parsed.missingWords.isEmpty) {
+            completed[text] = parsed.markedText;
+          } else {
+            await translationCacheDao.insertTranslations(
+                bookId, partialKey, {text: parsed.markedText});
+            failures[text] = '__ANX_PARTIAL__${parsed.markedText}';
+          }
+        }
+      }
+      if (!current()) {
+        return jsonEncode(List.filled(texts.length, '__ANX_CANCELLED__'));
+      }
+      await translationCacheDao.insertTranslations(bookId, key, completed);
+      return jsonEncode(texts
+          .map((text) =>
+              cached[text] ??
+              completed[text] ??
+              failures[text] ??
+              '__ANX_RETRY__')
+          .toList());
+    } catch (error) {
+      AnxLog.warning('Batch translation failed: $error');
+      final limited = error.toString().contains('429');
+      return jsonEncode(List.filled(
+          texts.length, limited ? '__ANX_RATE_LIMIT__' : '__ANX_RETRY__'));
+    } finally {
+      if (hasSlot) {
+        _activeTranslationWorkers--;
+        if (_translationWaitQueue.isNotEmpty) {
+          _translationWaitQueue.removeAt(0).complete();
+        }
+      }
+    }
+  }
+
+  /// Running or finished translation of pages that are not open yet.
+  final translateAhead = ValueNotifier<TranslateAhead?>(null);
+
+  /// Texts of the open chapter or of the whole book that are not cached yet.
+  Future<TranslateAheadPlan> planTranslateAhead({required bool book}) async {
+    final level = Prefs().translationLevel.code;
+    final wordWise = level != 'full';
+    Future<dynamic> call(String function) async {
+      final result = await webViewController.callAsyncJavaScript(
+          functionBody: 'return await $function');
+      if (!mounted) throw StateError('Reader closed');
+      final value = result.value;
+      return value is String ? jsonDecode(value) : null;
+    }
+
+    final sections = await call('getTranslatableSections()') as Map;
+    final key = _cacheLevel(wordWise ? _wordWiseCacheLevel : 'full');
+    final texts = <String>{};
+    var readable = false;
+    for (final index in book ? sections['all'] : [sections['current']]) {
+      final section = await call('getSectionTexts($index)');
+      if (section is! List) {
+        AnxLog.warning('Translate ahead: section $index is unavailable');
+        continue;
+      }
+      readable = true;
+      texts.addAll(section.cast<String>());
+    }
+    if (!readable) throw StateError('Book text is unavailable');
+    final cached = await _readCachedTranslations(
+        widget.book.id, key, texts.toList(),
+        wordWise: wordWise);
+    return TranslateAheadPlan(
+        texts.where((text) => !cached.containsKey(text)).toList(),
+        batchSize: Prefs().aiBatchSize,
+        wordWise: wordWise,
+        ai: Prefs().fullTextTranslateService == TranslateService.ai);
+  }
+
+  TranslateAhead startTranslateAhead(TranslateAheadPlan plan) {
+    final active = translateAhead.value;
+    if (active?.status == TranslateAheadStatus.running) return active!;
+    final level = Prefs().translationLevel.code;
+    String target() => _cacheLevel(
+        Prefs().translationLevel.isWordLevel ? _wordWiseCacheLevel : 'full');
+    final started = target();
+    final job = TranslateAhead(plan.batches, (texts) async {
+      // The page being read goes first.
+      while (mounted &&
+          (_activeTranslationWorkers > 0 || _translationWaitQueue.isNotEmpty)) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+      // The estimate was for this language and service only.
+      if (!mounted || target() != started) {
+        return List.filled(texts.length, '__ANX_CANCELLED__');
+      }
+      return (jsonDecode(
+                  await _translateBatch([jsonEncode(texts), level, 'Ahead']))
+              as List)
+          .cast<String>();
+    });
+    translateAhead.value = job;
+    active?.dispose();
+    unawaited(job.run());
+    return job;
   }
 
   Future<void> onWebViewCreated(EpubWebViewController controller) async {
@@ -2277,6 +2349,8 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   void dispose() {
     _scrollDebounceTimer?.cancel();
     _animationController?.dispose();
+    translateAhead.value?.cancel();
+    translateAhead.dispose();
     saveReadingProgress();
     removeOverlay();
     super.dispose();

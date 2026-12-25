@@ -7,6 +7,8 @@ import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
 import 'package:anx_reader/service/ai/ai_key_rotator.dart';
+import 'package:anx_reader/service/ai/chatgpt_account.dart';
+import 'package:anx_reader/service/ai/chatgpt_plan_model.dart';
 import 'package:anx_reader/service/ai/langchain_ai_config.dart';
 import 'package:anx_reader/service/ai/langchain_registry.dart';
 import 'package:anx_reader/service/ai/langchain_runner.dart';
@@ -264,7 +266,8 @@ Stream<String> _executeStream({
   required bool useAgent,
 }) async* {
   Stream<String> stream;
-  if (useAgent) {
+  // ChatGPT plan requests reject plain function tools, so its chat has none.
+  if (useAgent && model is! ChatGptPlanModel) {
     final inputMessage = _latestUserMessage(sanitizedMessages);
     if (inputMessage == null) {
       yield 'No user input provided';
@@ -313,6 +316,10 @@ Stream<String> _executeStream({
 
 String _mapError(Object error) {
   final base = 'Error: ';
+
+  if (error is ChatGptException) {
+    return '$base${error.message}';
+  }
 
   if (error is TimeoutException) {
     return '${base}Request timed out';

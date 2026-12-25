@@ -613,6 +613,7 @@ export class Translator {
     const data = this.#translatedElements.get(element)
     return data ? {
       word: word.dataset.vocabularyWord,
+      base: word.dataset.vocabularyBase || '',
       translation: word.dataset.vocabularyTranslation,
       contextText: data.originalText,
       cfi: element.dataset.vocabularyCfi || '',
@@ -740,6 +741,15 @@ export class Translator {
       if (text) texts.add(text)
     })
     return Array.from(texts)
+  }
+
+  // Texts of a rendered chapter that is not being read, exactly as they would
+  // be requested on the page, so translations made ahead match its cache keys.
+  textsOf(doc, prepare) {
+    const elements = this.#walkTextNodes(doc.body)
+    prepare?.(doc)
+    const texts = elements.map(element => element.innerText?.trim())
+    return [...new Set(texts.filter(text => text && /[\p{L}\p{N}]/u.test(text)))]
   }
 
   #getElementOriginalText(element) {
@@ -1152,8 +1162,8 @@ export class Translator {
     this.#applyBlockTranslation(element, translatedData)
   }
 
-  // Parse "[word|translation]" or "[word|translation|min_level]" marker format into word pairs
-  // Returns array of [original, translation, minLevel?] triples
+  // Parse "[word|translation|min_level|dictionary form]" markers (last two optional) into word pairs
+  // Returns array of [original, translation, minLevel?, base?]
   #parseMarkerFormat(text) {
     const pairs = []
     // Refined regex handles:
@@ -1161,7 +1171,7 @@ export class Translator {
     // 2. [word|trans} - wrong bracket
     // 3. [word|trans - missing bracket (stops at space/end)
     // 4. [word|] - empty translation (handles errors from AI like [um|])
-    const regex = /\[([^\[\]|]+)\|([^\[\]|]*)(?:\|\s*([a-z0-9]*)\s*)?[\]\}]?/gi
+    const regex = /\[([^\[\]|]+)\|([^\[\]|]*)(?:\|\s*([a-z0-9]*)\s*)?(?:\|([^\[\]|{}]*))?[\]\}]?/gi
     let lastIndex = 0
     let match
     
@@ -1178,7 +1188,7 @@ export class Translator {
         })
       }
       // match[1]=original, match[2]=translation, match[3]=minLevel (may be undefined)
-      pairs.push([match[1], match[2], match[3] || null])
+      pairs.push([match[1], match[2], match[3] || null, match[4]?.trim() || null])
       lastIndex = match.index + match[0].length
     }
     
@@ -1268,12 +1278,12 @@ export class Translator {
     const source = wrapper.textContent
     const ranges = []
     let cursor = 0
-    for (const [original, translation, level] of wordPairs) {
+    for (const [original, translation, level, base] of wordPairs) {
       if (typeof original !== 'string' || !original) continue
       const start = source.indexOf(original, cursor)
       if (start < 0) continue
       cursor = start + original.length
-      if (this.#wordKey(original) && (translation || level)) ranges.push({ start, end: cursor, original, translation, level })
+      if (this.#wordKey(original) && (translation || level)) ranges.push({ start, end: cursor, original, translation, level, base })
     }
     // Words omitted by a partial reply remain tappable without an invented hint.
     for (const match of source.matchAll(/[\p{L}\p{M}\p{N}]+(?:['‘’\-][\p{L}\p{M}\p{N}]+)*/gu)) {
@@ -1295,7 +1305,9 @@ export class Translator {
         fragment.append(doc.createTextNode(text.slice(position - start, first - start)))
         const base = doc.createElement('span')
         base.textContent = text.slice(first - start, last - start)
-        const key = this.#wordKey(range.original), status = this.#vocabularyStatuses[key]
+        const key = this.#wordKey(range.original)
+        // A mark on the dictionary form covers every form; marks on one exact form keep working.
+        const status = this.#vocabularyStatuses[this.#wordKey(range.base || '')] ?? this.#vocabularyStatuses[key]
         const level = this.#wordLevels[key] || range.level
         const raw = range.translation || ''
         const translation = status === 'known' ? '' : status === 'learning' ? raw :
@@ -1316,6 +1328,7 @@ export class Translator {
           word.append(rt)
         }
         word.dataset.vocabularyWord = range.original
+        if (range.base) word.dataset.vocabularyBase = range.base
         word.dataset.vocabularyTranslation = raw
         word.tabIndex = 0
         word.setAttribute('role', 'button')

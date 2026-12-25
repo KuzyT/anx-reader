@@ -11,6 +11,7 @@ import 'package:langchain_core/tools.dart';
 import 'package:langchain_google/langchain_google.dart';
 import 'package:langchain_openai/langchain_openai.dart';
 
+import 'chatgpt_plan_model.dart';
 import 'langchain_ai_config.dart';
 
 /// Factory responsible for building chat models based on user preferences.
@@ -72,6 +73,15 @@ class LangchainAiRegistry {
           config,
           _buildOpenAi(config),
           useAgent: useAgent,
+        );
+      case AiProtocol.chatgpt:
+        return _buildPipeline(
+          config,
+          ChatGptPlanModel(
+            model: config.model,
+            reasoningEffort: config.reasoningEffort,
+          ),
+          useAgent: false,
         );
     }
   }

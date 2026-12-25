@@ -1,7 +1,9 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/page/settings_page/ai_provider_detail_page.dart';
+import 'package:anx_reader/page/settings_page/chatgpt_account_page.dart';
 import 'package:anx_reader/providers/ai_providers.dart';
+import 'package:anx_reader/utils/env_var.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -13,6 +15,9 @@ class AiProviderListPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = L10n.of(context);
     final providers = ref.watch(aiProvidersProvider);
+    // Until sign-in there is no provider to show, so the list offers it.
+    final offerChatGpt = EnvVar.enableOpenAiConfig &&
+        !providers.any((p) => p.protocol == AiProtocol.chatgpt);
     final selectedId =
         ref.watch(aiProvidersProvider.notifier).getSelectedProvider()?.id;
 
@@ -28,9 +33,21 @@ class AiProviderListPage extends ConsumerWidget {
         ],
       ),
       body: ListView.builder(
-        itemCount: providers.length,
+        itemCount: providers.length + (offerChatGpt ? 1 : 0),
         itemBuilder: (context, index) {
-          final provider = providers[index];
+          if (offerChatGpt && index == 0) {
+            return ListTile(
+              leading: Image.asset('assets/images/openai.png',
+                  width: 32, height: 32),
+              title: Text(l10n.chatgptTitle),
+              subtitle: Text(l10n.chatgptContinue),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ChatGptAccountPage()),
+              ),
+            );
+          }
+          final provider = providers[offerChatGpt ? index - 1 : index];
           final isSelected = provider.id == selectedId;
           final hasValidKey = provider.hasValidKey;
 
@@ -88,12 +105,15 @@ class AiProviderListPage extends ConsumerWidget {
               await Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (context) =>
-                      AiProviderDetailPage(providerId: provider.id),
+                  builder: (context) => provider.protocol == AiProtocol.chatgpt
+                      ? const ChatGptAccountPage()
+                      : AiProviderDetailPage(providerId: provider.id),
                 ),
               );
             },
-            onLongPress: provider.isBuiltin
+            // A ChatGPT account is removed by signing out on its page.
+            onLongPress: provider.isBuiltin ||
+                    provider.protocol == AiProtocol.chatgpt
                 ? null
                 : () => _deleteProvider(context, ref, provider),
           );

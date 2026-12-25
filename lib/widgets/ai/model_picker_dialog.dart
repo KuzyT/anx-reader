@@ -1,6 +1,7 @@
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/ai_provider.dart';
 import 'package:anx_reader/service/ai/ai_model_service.dart';
+import 'package:anx_reader/service/ai/chatgpt_account.dart';
 import 'package:anx_reader/widgets/common/anx_button.dart';
 import 'package:flutter/material.dart';
 
@@ -41,7 +42,10 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
   bool _isFetching = false;
   String? _fetchError;
 
+  bool get _isChatGpt => widget.provider.protocol == AiProtocol.chatgpt;
+
   bool get _canFetch =>
+      _isChatGpt ||
       widget.provider.protocol == AiProtocol.openai &&
       widget.provider.hasValidKey &&
       widget.provider.url.isNotEmpty;
@@ -69,10 +73,12 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
 
     try {
       final apiKey = widget.provider.currentApiKey ?? '';
-      final models = await fetchAiModels(
-        url: widget.provider.url,
-        apiKey: apiKey,
-      );
+      final models = _isChatGpt
+          ? await ChatGptAccount.instance.models()
+          : await fetchAiModels(
+              url: widget.provider.url,
+              apiKey: apiKey,
+            );
       if (mounted) {
         setState(() {
           _fetchedModels = models;

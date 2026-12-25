@@ -17,6 +17,7 @@ Future<LangListEnum?> showVocabularyWordDialog(
   BuildContext context, {
   required Book book,
   required String word,
+  String base = '',
   required String translation,
   required String contextText,
   required String chapter,
@@ -59,7 +60,8 @@ Future<LangListEnum?> showVocabularyWordDialog(
                   await vocabularyDao.save(
                       sourceLanguage: source!.code,
                       targetLanguage: target!.code,
-                      word: word,
+                      // One mark covers every form of the word.
+                      word: base.isEmpty ? word : base,
                       translation: controller.text,
                       contextText: contextText,
                       bookId: book.id,
@@ -94,7 +96,7 @@ Future<LangListEnum?> showVocabularyWordDialog(
               return PopScope(
                   canPop: !busy,
                   child: AlertDialog(
-                    title: Text(word),
+                    title: Text(base.isEmpty ? word : '$word · $base'),
                     content: SizedBox(
                         width: 480,
                         child: SingleChildScrollView(

@@ -168,7 +168,7 @@ PromptTemplatePayload generatePromptTranslateBatchWordLevel(
   final normalized = _normalizePrompt(prompt);
   final template = ChatPromptTemplate.fromPromptMessages([
     HumanChatMessagePromptTemplate.fromTemplate(
-        '$normalized\nOutput contract: annotate every word, including basic words. If no hint is useful, explicitly use [word||0]. Keep original spelling, punctuation and spacing. Return one annotated string per input; CEFR filtering is applied by the reader, not in the response.${contextText == null ? '' : '\nUse this sentence as context for the requested words: {context}'}'),
+        '$normalized\nOutput contract: annotate every word, including basic words. If no hint is useful, explicitly use [word||0]. When the dictionary form of a word differs from the word in the text (inflected verbs, plurals, cases), add it as a fourth field, as in [went|пошёл|a1|go]; the translation still describes the word in the text. Otherwise leave the fourth field out. Keep original spelling, punctuation and spacing. Return one annotated string per input; CEFR filtering is applied by the reader, not in the response.${contextText == null ? '' : '\nUse this sentence as context for the requested words: {context}'}'),
   ]);
   return PromptTemplatePayload(
     template: template,

@@ -12,10 +12,11 @@ history.replaceState(null,'','?'+params)
 const realFetch = window.fetch.bind(window)
 window.fetch = (url,...args) => url === '/fixture.fb2' ? Promise.resolve(new Response('<?xml version="1.0"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info><book-title>Fixture</book-title><lang>pt</lang></title-info></description><body><section><title><p>I</p><p>O RAPAZ QUE SOBREVIVEU</p></title><p><strong>M</strong>r. e Mrs. Dursley, que vivem no número quatro.</p><p>Olá, <emphasis>mundo</emphasis>!</p><p>汉语</p></section></body></FictionBook>')) : realFetch(url,...args)
 let loaded, requests = 0
+const requested = []
 const ready = new Promise(resolve=>loaded=resolve)
 window.flutter_inappwebview = {callHandler:async (name,texts) => {
  if(name==='onLoadEnd') loaded()
- if(name==='translateBatch') { requests++; return JSON.stringify(JSON.parse(texts).map(text=>text.replace(/[\p{L}\p{M}\p{N}]+/gu,word=>`[${word}|перевод|b2]`))) }
+ if(name==='translateBatch') { requests++; requested.push(...JSON.parse(texts)); return JSON.stringify(JSON.parse(texts).map(text=>text.replace(/[\p{L}\p{M}\p{N}]+/gu,word=>`[${word}|перевод|b2]`))) }
  return '{}'
 }}
 try {
@@ -33,6 +34,11 @@ try {
    const copy=wrapper.cloneNode(true);copy.querySelectorAll('rt').forEach(rt=>rt.remove());return copy.textContent
  }).join('')
  check(visibleSource()===source,'initial ruby preserves the loaded book source')
+ const sections = JSON.parse(window.getTranslatableSections())
+ const ahead = JSON.parse(await window.getSectionTexts(sections.current))
+ check(sections.all.includes(sections.current) && ahead.length > 1,'sections to translate ahead include the open one')
+ check(JSON.stringify([...ahead].sort())===JSON.stringify([...new Set(requested)].sort()),'texts translated ahead equal the texts requested on the page')
+ check(visibleSource()===source && !document.querySelector('iframe[style*="-10000px"]'),'reading a chapter ahead leaves the open page alone')
  const requestCount = requests
  for(let i=0;i<10;i++) {
    const before = doc.body.innerText

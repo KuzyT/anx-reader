@@ -2275,6 +2275,15 @@ window.previousContent = (count = 2000) => reader.getPreviousContent(count)
 window.getChapterContentByHref = async (href, opts) =>
   reader.getChapterContentByHref(href, opts)
 
+// For translating ahead: sections of the whole book and the one being read.
+window.getTranslatableSections = () => JSON.stringify({
+  current: reader.view.renderer.getContents()[0]?.index ?? -1,
+  all: reader.view.book.sections.flatMap((section, index) => section.linear === 'no' ? [] : [index]),
+})
+
+window.getSectionTexts = async index =>
+  JSON.stringify(await reader.view.getSectionTexts(index, readingFeaturesDocHandler))
+
 // window.convertChinese = (mode) => reader.convertChinese(mode)
 
 // window.bionicReading = (enable) => reader.bionicReading(enable)

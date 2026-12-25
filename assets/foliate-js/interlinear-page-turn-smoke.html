@@ -1,0 +1,92 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Interlinear page-turn check</title>
+<style>html,body { height:100vh; margin:0 } #results { position:fixed;bottom:0;z-index:100;background:white }</style>
+<div id="footnote-dialog"><main></main></div><pre id="results">Running…</pre>
+<script type="module">
+// Query: ?turn=slide|cover|curl|noAnimation, &bundle to check the production build.
+const query = new URLSearchParams(location.search)
+const bundled = query.has('bundle')
+const turn = query.get('turn') ?? 'slide'
+const style = {fontSize:1.2,fontName:'book',fontPath:'',fontWeight:400,letterSpacing:0,spacing:1.5,paragraphSpacing:1,textIndent:0,fontColor:'#111111',backgroundColor:'#ffffff',topMargin:20,bottomMargin:20,sideMargin:5,justify:false,hyphenate:false,pageTurnStyle:turn,maxColumnCount:1,columnThreshold:4000,writingMode:'horizontal-tb',backgroundImage:'none',codeHighlightTheme:'off',customCSS:'',customCSSEnabled:false,useBookStyles:true}
+const rules = {convertChineseMode:'none',bionicReadingMode:false}
+history.replaceState(null,'','?'+new URLSearchParams({url:JSON.stringify('/fixture.fb2'),importing:'false',initialCfi:'null',style:JSON.stringify(style),readingRules:JSON.stringify(rules)}))
+// Long paragraphs: most pages begin in the middle of one.
+let n = 0
+const paragraphs = Array.from({length:14},()=>'<p>'+Array.from({length:170},()=>'w'+n++).join(' ')+'.</p>').join('')
+const realFetch = window.fetch.bind(window)
+window.fetch = (url,...args) => url === '/fixture.fb2' ? Promise.resolve(new Response('<?xml version="1.0"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info><book-title>Fixture</book-title><lang>pt</lang></title-info></description><body><section>'+paragraphs+'</section></body></FictionBook>')) : realFetch(url,...args)
+const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms))
+let loaded, delay = 250
+const clicks = [], words = []
+const ready = new Promise(resolve=>loaded=resolve)
+window.flutter_inappwebview = {callHandler:async (name,payload) => {
+ if(name==='onLoadEnd') loaded()
+ if(name==='onClick') clicks.push(payload)
+ if(name==='onVocabularyWordTap') words.push(payload)
+ if(name==='translateBatch') { await sleep(delay); return JSON.stringify(JSON.parse(payload).map(text=>text.replace(/w\d+/g,word=>`[${word}|перевод|b2]`))) }
+ return '{}'
+}}
+const checks = [], trace = []
+const check = (condition,message) => { if(!condition) throw new Error(message);checks.push(message) }
+try {
+ if(bundled) { const script=document.createElement('script');script.type='module';script.src='./dist/bundle.js';document.head.append(script) }
+ else await import('./src/book.js')
+ await ready
+ const renderer = reader.view.renderer
+ const doc = renderer.getContents()[0].doc
+ const visible = () => {
+   const left = doc.defaultView.frameElement.getBoundingClientRect().left
+   const walker = doc.createTreeWalker(doc.body,NodeFilter.SHOW_TEXT,node=>node.parentElement.closest('rt')?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT)
+   const range = doc.createRange(), found = []
+   for(let node;node=walker.nextNode();) for(const match of node.textContent.matchAll(/w(\d+)/g)) {
+     range.setStart(node,match.index);range.setEnd(node,match.index+match[0].length)
+     const rect = range.getBoundingClientRect(), x = left+rect.left+rect.width/2
+     if(rect.width && x>=0 && x<innerWidth) found.push(+match[1])
+   }
+   return {first:Math.min(...found),last:Math.max(...found)}
+ }
+ reader.view.setTranslationLevel('a1')
+ reader.view.setTranslationMode('interlinear')
+ await sleep(900)
+ let page = visible()
+ for(let i=1;i<=6;i++) {
+   window.nextPage()
+   await sleep(1200)
+   const next = visible();trace.push(next)
+   check(next.first>page.first && next.last>page.last,`turn ${i} stays forward: ${page.first}-${page.last} -> ${next.first}-${next.last}`)
+   check(next.first<=page.last+1,`turn ${i} skips no text`)
+   page = next
+ }
+ // Translations that land during the turn must neither cancel nor undo it.
+ for(const wait of [0,60,120,200,350]) {
+   delay = wait
+   window.nextPage()
+   await sleep(1300)
+   const next = visible();trace.push(next)
+   check(next.first>page.first && next.last>page.last,`turn with ${wait}ms translation stays forward: ${page.first}-${page.last} -> ${next.first}-${next.last}`)
+   page = next
+ }
+ window.prevPage()
+ await sleep(1200)
+ check(visible().first<page.first,'previous page still works')
+ const word = [...doc.querySelectorAll('ruby[data-vocabulary-word]')].find(node=>{
+   const x = node.getBoundingClientRect().left+doc.defaultView.frameElement.getBoundingClientRect().left
+   return x>innerWidth*.7 && x<innerWidth*.9
+ })
+ const tap = async node => {
+   const {left,top} = node.getBoundingClientRect()
+   node.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:1,clientX:left+2,clientY:top+2}))
+   await sleep(50)
+   return clicks.pop()
+ }
+ const original = await tap(word.querySelector('span'))
+ check(original?.x>.6 && !original.word,'tap on the original text is an ordinary page tap')
+ const hint = await tap(word.querySelector('rt'))
+ check(hint?.word?.word===word.dataset.vocabularyWord && hint.word.translation==='перевод' && !words.length,'tap on the translation opens its word')
+ window.testResult = {passed:true,turn,bundled,checks}
+} catch(error) {
+ window.testResult = {passed:false,turn,bundled,error:String(error),checks,trace}
+}
+document.getElementById('results').textContent = JSON.stringify(window.testResult)
+</script>

@@ -10,9 +10,11 @@ import 'package:anx_reader/enums/writing_mode.dart';
 import 'package:anx_reader/enums/code_highlight_theme.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/reading_info.dart';
+import 'package:anx_reader/models/vocabulary.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/page/vocabulary_page.dart';
 import 'package:anx_reader/page/settings_page/subpage/fonts.dart';
+import 'package:anx_reader/service/translate/word_wise.dart';
 import 'package:anx_reader/widgets/common/anx_segmented_button.dart';
 import 'package:anx_reader/widgets/reading_page/ai_status_overlay.dart';
 import 'package:flutter/material.dart';
@@ -165,8 +167,8 @@ class _ReadingMoreSettingsState extends State<ReadingMoreSettings> {
   List<String> _extractWordCacheKeys(List<String> texts) {
     final keys = <String>{};
     for (final text in texts) {
-      for (final match in _wordTokenPattern.allMatches(text)) {
-        final token = (match.group(0) ?? '').trim().toLowerCase();
+      for (final match in wordWiseTokenPattern.allMatches(text)) {
+        final token = vocabularyWordKey(match.group(0)!);
         if (token.isNotEmpty) {
           keys.add(token);
         }
@@ -281,8 +283,7 @@ class _ReadingMoreSettingsState extends State<ReadingMoreSettings> {
 
   Future<void> _refreshInterlinearView() async {
     await epubPlayerKey.currentState?.refreshVocabulary();
-    await epubPlayerKey.currentState?.webViewController.evaluateJavascript(
-      source: '''
+    await epubPlayerKey.currentState?.webViewController.execute('''
 (() => {
   const reader = window.reader;
   const translator = reader && reader.view && reader.view.translator;
@@ -404,7 +405,7 @@ class _ReadingMoreSettingsState extends State<ReadingMoreSettings> {
 ''';
 
       final result = await epubPlayerKey.currentState?.webViewController
-          .evaluateJavascript(source: jsMethod);
+          .evaluate(jsMethod);
 
       if (result != null) {
         try {

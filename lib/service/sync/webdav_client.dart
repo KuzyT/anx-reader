@@ -5,7 +5,11 @@ import 'package:anx_reader/service/sync/sync_client_base.dart';
 import 'package:anx_reader/utils/get_path/get_temp_dir.dart';
 import 'package:anx_reader/utils/log/common.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
+import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:uuid/uuid.dart';
 import 'package:webdav_client/webdav_client.dart';
 
 class WebdavClient extends SyncClientBase {
@@ -37,6 +41,19 @@ class WebdavClient extends SyncClientBase {
         'Content-Type': 'application/octet-stream'
       })
       ..setConnectTimeout(8000);
+
+    // Apply opt-in custom CA / self-signed trust to the WebDAV Dio client.
+    // HttpOverrides covers most HttpClient usage; set adapter explicitly too.
+    if (Prefs().trustUserCertificates) {
+      _client.c.httpClientAdapter = IOHttpClientAdapter(
+        createHttpClient: () {
+          final client = io.HttpClient();
+          client.badCertificateCallback =
+              (io.X509Certificate cert, String host, int port) => true;
+          return client;
+        },
+      );
+    }
   }
 
   @override
@@ -59,108 +76,86 @@ class WebdavClient extends SyncClientBase {
 
   @override
   Future<void> testFullCapabilities() async {
-    const testDir = 'anx/.test';
-    const testFile = '$testDir/test.txt';
-    io.File? localTestFile;
-    io.File? downloadTestFile;
+    // Some servers ignore hidden paths. A random name makes this a separate
+    // visible probe even when multiple clients test at the same time.
+    final testDir = 'anx/connection-test-${const Uuid().v4()}';
+    final testFile = '$testDir/test.txt';
+    io.Directory? localProbe;
+    var ownsRemoteProbe = false;
+    var uploadAttempted = false;
 
     try {
       AnxLog.info('WebDAV full test: Starting comprehensive test');
-
-      // 1. Create local temporary test file
-      final tempDir = await getAnxTempDir();
-      final timestamp = DateTime.now().millisecondsSinceEpoch;
-      localTestFile = io.File('${tempDir.path}/webdav_test_$timestamp.txt');
-
+      localProbe = await (await getAnxTempDir()).createTemp('webdav-test-');
+      final localTestFile = io.File('${localProbe.path}/upload.txt');
+      final downloadTestFile = io.File('${localProbe.path}/download.txt');
       final testContent = 'Anx Reader WebDAV Test\n'
           'Test Time: ${DateTime.now()}\n'
           'Platform: ${AnxPlatform.type.name}\n'
-          'Timestamp: $timestamp\n';
-
+          'Probe: $testDir\n';
       await localTestFile.writeAsString(testContent);
-      AnxLog.info('WebDAV full test: Created local test file');
 
-      // 2. Create remote test directory
       try {
-        await mkdirAll(testDir);
-        AnxLog.info('WebDAV full test: Created remote directory');
+        await mkdirAll('anx');
+        // The library's mkdirAll also treats 405 (already exists) as success.
+        // Only a 201 response proves this call created the probe collection.
+        final response = await _client.c.wdMkcol(_client, '/$testDir');
+        if (response.statusCode != io.HttpStatus.created) {
+          throw StateError('MKCOL returned ${response.statusCode}');
+        }
+        ownsRemoteProbe = true;
       } catch (e) {
         AnxLog.severe('WebDAV full test: Failed to create directory: $e');
         throw Exception('Failed to create test directory');
       }
 
-      // 3. Upload test file
       try {
-        await uploadFile(localTestFile.path, testFile, replace: true);
-        AnxLog.info('WebDAV full test: Uploaded test file');
+        uploadAttempted = true;
+        await uploadFile(localTestFile.path, testFile, replace: false);
       } catch (e) {
         AnxLog.severe('WebDAV full test: Failed to upload file: $e');
         throw Exception('Failed to upload test file');
       }
 
-      // 4. Download and verify content
+      final String downloadedContent;
       try {
-        downloadTestFile =
-            io.File('${tempDir.path}/webdav_download_test_$timestamp.txt');
         await downloadFile(testFile, downloadTestFile.path);
-        final downloadedContent = await downloadTestFile.readAsString();
-        AnxLog.info('WebDAV full test: Downloaded test file');
-
-        if (downloadedContent != testContent) {
-          AnxLog.severe(
-              'WebDAV full test: Content mismatch\nExpected: $testContent\nGot: $downloadedContent');
-          throw Exception('Test file content mismatch, data integrity issue');
-        }
-        AnxLog.info('WebDAV full test: Content verification passed');
+        downloadedContent = await downloadTestFile.readAsString();
       } catch (e) {
-        if (e.toString().contains('content mismatch')) {
-          rethrow;
-        }
         AnxLog.severe('WebDAV full test: Failed to download file: $e');
         throw Exception('Failed to download test file');
       }
-
-      // 5. Delete remote test file
-      try {
-        await remove(testFile);
-        AnxLog.info('WebDAV full test: Deleted remote test file');
-      } catch (e) {
-        AnxLog.warning('WebDAV full test: Failed to delete test file: $e');
-        // Don't throw here, test is essentially successful
-      }
-
-      // 6. Try to delete test directory (may fail if not empty, that's ok)
-      try {
-        await remove(testDir);
-        AnxLog.info('WebDAV full test: Deleted test directory');
-      } catch (e) {
-        AnxLog.info(
-            'WebDAV full test: Could not delete test directory (may not be empty)');
-        // Ignore error - directory might not be empty or already deleted
-      }
-
-      // 7. Clean up local files
-      if (await localTestFile.exists()) {
-        await localTestFile.delete();
-      }
-      if (await downloadTestFile.exists()) {
-        await downloadTestFile.delete();
+      if (downloadedContent != testContent) {
+        AnxLog.severe(
+            'WebDAV full test: Downloaded test content did not match');
+        throw Exception('Test file content mismatch, data integrity issue');
       }
 
       AnxLog.info('WebDAV full test: All tests passed successfully');
-    } catch (e) {
-      // Clean up resources on error
-      try {
-        if (localTestFile != null && await localTestFile.exists()) {
-          await localTestFile.delete();
+    } finally {
+      if (ownsRemoteProbe) {
+        if (uploadAttempted) {
+          try {
+            await remove(testFile);
+          } catch (e) {
+            AnxLog.warning(
+                'WebDAV full test: Could not clean up test file: $e');
+          }
         }
-        if (downloadTestFile != null && await downloadTestFile.exists()) {
-          await downloadTestFile.delete();
+        try {
+          // WebDAV DELETE can be recursive. Never delete an unverified or
+          // non-empty collection, even though this probe has a random name.
+          if ((await readDir(testDir)).isEmpty) await remove(testDir);
+        } catch (e) {
+          AnxLog.warning(
+              'WebDAV full test: Could not clean up test directory: $e');
         }
-      } catch (cleanupError) {
-        AnxLog.warning('WebDAV full test: Cleanup error: $cleanupError');
       }
-      rethrow;
+      try {
+        if (localProbe != null) await localProbe.delete(recursive: true);
+      } catch (e) {
+        AnxLog.warning('WebDAV full test: Could not clean up local files: $e');
+      }
     }
   }
 
@@ -183,13 +178,12 @@ class WebdavClient extends SyncClientBase {
 
   @override
   Future<RemoteFile?> readProps(String path) async {
-    RemoteFile? file;
     try {
-      file = (await _client.readProps(path)).toRemoteFile();
-    } catch (e) {
-      return null;
+      return (await _client.readProps(path)).toRemoteFile();
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 404) return null;
+      rethrow;
     }
-    return file;
   }
 
   @override
@@ -219,6 +213,287 @@ class WebdavClient extends SyncClientBase {
       onProgress: onProgress,
       cancelToken: cancelToken,
     );
+  }
+
+  static final _strongETag = RegExp(r'^"[\x21\x23-\x7e]*"$');
+  static final _lockToken = RegExp(
+    r'^<(?:[A-Za-z][A-Za-z0-9+.-]*:[A-Za-z0-9._~:/+%=-]+|[0-9]+)>$',
+  );
+
+  @override
+  Future<RemoteFile> uploadDatabase(
+    String localPath,
+    String remotePath, {
+    required RemoteFile? expected,
+    void Function(int sent, int total)? onProgress,
+  }) async {
+    final client = _client;
+    final file = io.File(localPath);
+    final length = await file.length();
+    if (length == 0) throw StateError('Empty database snapshot');
+
+    final path = _safeEncodePath(remotePath);
+    final tag = expected?.eTag;
+    if (expected != null && (tag == null || !_strongETag.hasMatch(tag))) {
+      throw StateError(
+        'WebDAV did not provide a strong database revision; kept the remote database',
+      );
+    }
+
+    final split = path.lastIndexOf('/');
+    if (split <= 0) throw ArgumentError('Database path needs a collection');
+    final parent = path.substring(0, split);
+    final stage = '$parent/database-upload-${const Uuid().v4()}';
+    final stagedFile = '$stage/snapshot.db';
+    final occupied = '$stage/occupied';
+    final probe = '$stage/probe';
+    final root = client.uri.replaceFirst(RegExp(r'/+$'), '');
+    String destination(String value) =>
+        Uri.parse('$root/$value').replace(userInfo: '').toString();
+
+    Future<int?> put(
+      String name,
+      Stream<List<int>> bytes,
+      int size, {
+      bool sendProgress = false,
+    }) async {
+      final response = await client.c.req<void>(
+        client,
+        'PUT',
+        name,
+        data: bytes,
+        onSendProgress: sendProgress ? onProgress : null,
+        optionsHandler: (options) {
+          options.headers!['content-length'] = size;
+          options.headers!['if-none-match'] = '*';
+        },
+      );
+      return response.statusCode;
+    }
+
+    Future<int?> move(
+      String source,
+      String target, {
+      required bool overwrite,
+      String? lockToken,
+    }) async {
+      final url = destination(target);
+      return (await client.c.req<void>(
+        client,
+        'MOVE',
+        source,
+        optionsHandler: (options) {
+          options.headers!['destination'] = url;
+          options.headers!['overwrite'] = overwrite ? 'T' : 'F';
+          if (lockToken != null) {
+            options.headers!['if'] =
+                '<${destination(source)}> ($lockToken) <$url> ($lockToken)';
+          }
+        },
+      )).statusCode;
+    }
+
+    Future<void> unlock(String name, String token) async {
+      try {
+        final response = await client.c.req<void>(
+          client,
+          'UNLOCK',
+          name,
+          optionsHandler: (options) => options.headers!['lock-token'] = token,
+        );
+        if (response.statusCode != 204) {
+          AnxLog.warning('WebDAV database lock could not be released');
+        }
+      } catch (_) {
+        AnxLog.warning('WebDAV database lock could not be released');
+      }
+    }
+
+    Future<String> lock(String name) async {
+      final response = await client.c.req<String>(
+        client,
+        'LOCK',
+        name,
+        data:
+            '<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/>'
+            '</D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>',
+        optionsHandler: (options) {
+          options.contentType = 'application/xml; charset=utf-8';
+          options.headers!['depth'] = 'infinity';
+          options.headers!['timeout'] = 'Second-300';
+        },
+      );
+      final token = response.headers.value('lock-token');
+      if (token == null || !_lockToken.hasMatch(token)) {
+        throw StateError(
+          'WebDAV could not lock the database for safe replacement '
+          '(HTTP ${response.statusCode}); kept the remote database',
+        );
+      }
+      final body = response.data ?? '';
+      final timeout = response.headers.value('timeout') ??
+          RegExp(r'<(?:[\w.-]+:)?timeout>\s*(Second-[0-9]+)\s*</',
+                  caseSensitive: false)
+              .firstMatch(body)
+              ?.group(1);
+      final bounded = timeout == null
+          ? null
+          : int.tryParse(RegExp(r'^Second-([0-9]+)$', caseSensitive: false)
+                                      .firstMatch(timeout)
+                  ?.group(1) ??
+              '');
+      if (response.statusCode != 200 ||
+          bounded == null ||
+          bounded < 1 ||
+          bounded > 300) {
+        await unlock(name, token);
+        throw StateError(
+          'WebDAV did not grant a short database lock; kept the remote database',
+        );
+      }
+      // The actual MOVE must require the token even when the lease has
+      // expired. That behavior is checked on a disposable collection.
+      return token;
+    }
+
+    final collection = await client.c.wdMkcol(client, stage);
+    if (collection.statusCode != io.HttpStatus.created) {
+      throw StateError(
+        'WebDAV could not create a private database staging collection '
+        '(HTTP ${collection.statusCode})',
+      );
+    }
+
+    try {
+      final status = await put(
+        stagedFile,
+        file.openRead(),
+        length,
+        sendProgress: true,
+      );
+      if (status != io.HttpStatus.created) {
+        throw StateError('WebDAV snapshot upload failed (HTTP $status)');
+      }
+      if ((await client.readProps(stagedFile)).size != length) {
+        throw StateError('Incomplete WebDAV database snapshot');
+      }
+      final downloaded = await client.c.req<ResponseBody>(
+        client,
+        'GET',
+        stagedFile,
+        optionsHandler: (options) => options.responseType = ResponseType.stream,
+      );
+      final body = downloaded.data;
+      if (downloaded.statusCode != 200 || body == null) {
+        await body?.stream.drain<void>();
+        throw StateError('Could not read back the staged WebDAV database');
+      }
+      final remoteDigest = await sha256.bind(body.stream).first;
+      if (remoteDigest != await sha256.bind(file.openRead()).first) {
+        throw StateError('Staged WebDAV database did not match the snapshot');
+      }
+
+      // Check destination preconditions using only this upload's files, before
+      // sending any MOVE to the live database. Some WebDAV implementations
+      // accept MOVE syntax but ignore destination conditions.
+      if (await put(occupied, Stream.value([0]), 1) != 201 ||
+          await put(probe, Stream.value([1, 2]), 2) != 201) {
+        throw StateError('WebDAV could not verify safe database publication');
+      }
+      if (await move(probe, occupied, overwrite: false) != 412 ||
+          (await client.readProps(occupied)).size != 1) {
+        throw StateError('WebDAV did not enforce the no-overwrite condition');
+      }
+
+      if (expected != null) {
+        final probeToken = await lock(stage);
+        try {
+          if (await move(probe, occupied, overwrite: true) != 423 ||
+              (await client.readProps(occupied)).size != 1) {
+            throw StateError('WebDAV did not enforce the destination lock');
+          }
+          if (await move(
+                probe,
+                occupied,
+                overwrite: true,
+                lockToken: probeToken,
+              ) !=
+              204) {
+            throw StateError('WebDAV cannot replace a locked database safely');
+          }
+        } finally {
+          await unlock(stage, probeToken);
+        }
+        if (await put(probe, Stream.value([3, 4, 5]), 3) != 201 ||
+            await move(
+                  probe,
+                  occupied,
+                  overwrite: true,
+                  lockToken: probeToken,
+                ) !=
+                412 ||
+            (await client.readProps(occupied)).size != 2) {
+          throw StateError('WebDAV accepted a released destination lock');
+        }
+
+        // Lock the parent, not the live file: some servers turn LOCK on a
+        // missing file into a zero-byte resource. Hold this lock only during
+        // the final revision check and MOVE, after sending the large file.
+        final token = await lock(parent);
+        try {
+          final locked = await readProps(remotePath);
+          if (locked == null ||
+              locked.eTag != tag ||
+              locked.size != expected.size ||
+              locked.mTime != expected.mTime) {
+            throw StateError('Remote database changed; retry after syncing');
+          }
+          final status = await move(
+            stagedFile,
+            path,
+            overwrite: true,
+            lockToken: token,
+          );
+          if (status != 204) {
+            throw StateError(
+              'WebDAV database replacement failed (HTTP $status)',
+            );
+          }
+          final result = await client.readProps(path);
+          if (result.size != length) {
+            throw StateError(
+              'WebDAV database replacement could not be verified',
+            );
+          }
+          return result.toRemoteFile();
+        } finally {
+          await unlock(parent, token);
+        }
+      }
+
+      final published = await move(stagedFile, path, overwrite: false);
+      if (published != 201 && published != 204) {
+        throw StateError('WebDAV database creation failed (HTTP $published)');
+      }
+      final result = await client.readProps(path);
+      if (result.size != length) {
+        throw StateError('WebDAV database creation could not be verified');
+      }
+      return result.toRemoteFile();
+    } finally {
+      for (final entry in [stagedFile, occupied, probe]) {
+        try {
+          await client.remove(entry);
+        } catch (_) {
+          // An accepted MOVE already removed a staged object.
+        }
+      }
+      try {
+        if ((await readDir(stage)).isEmpty) await client.remove(stage);
+      } catch (_) {
+        AnxLog.warning('Failed to clean up a staged WebDAV snapshot');
+      }
+    }
   }
 
   @override

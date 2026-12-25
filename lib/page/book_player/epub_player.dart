@@ -9,7 +9,6 @@ import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/dao/translation_cache.dart';
 import 'package:anx_reader/dao/vocabulary.dart';
 import 'package:anx_reader/enums/page_turn_mode.dart';
-import 'package:anx_reader/enums/reading_info.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/enums/translation_mode.dart';
 import 'package:anx_reader/enums/translation_level.dart';
@@ -26,6 +25,7 @@ import 'package:anx_reader/models/reading_rules.dart';
 import 'package:anx_reader/models/search_result_model.dart';
 import 'package:anx_reader/models/toc_item.dart';
 import 'package:anx_reader/page/book_player/image_viewer.dart';
+import 'package:anx_reader/page/book_player/reading_info_bar.dart';
 import 'package:anx_reader/page/home_page.dart';
 import 'package:anx_reader/page/reading_page.dart';
 import 'package:anx_reader/providers/book_list.dart';
@@ -55,6 +55,8 @@ import 'package:anx_reader/utils/js/convert_dart_color_to_js.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/utils/log/common.dart';
+import 'package:anx_reader/utils/webView/epub_webview.dart';
+import 'package:anx_reader/utils/webView/epub_webview_controller.dart';
 import 'package:anx_reader/utils/webView/gererate_url.dart';
 import 'package:anx_reader/utils/webView/webview_console_message.dart';
 import 'package:anx_reader/widgets/bookshelf/book_cover.dart';
@@ -63,17 +65,13 @@ import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/diagr
 import 'package:anx_reader/widgets/reading_page/more_settings/page_turning/types_and_icons.dart';
 import 'package:anx_reader/widgets/reading_page/style_widget.dart';
 import 'package:anx_reader/widgets/reading_page/vocabulary_word_dialog.dart';
-import 'package:battery_plus/battery_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:iconsx_plus/iconsx_plus.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 import 'package:url_launcher/url_launcher.dart';
-
-import 'minute_clock.dart';
 
 class EpubPlayer extends ConsumerStatefulWidget {
   final Book book;
@@ -133,7 +131,7 @@ class _WordCacheEntry {
 
 class EpubPlayerState extends ConsumerState<EpubPlayer>
     with TickerProviderStateMixin {
-  late InAppWebViewController webViewController;
+  late EpubWebViewController webViewController;
   late ContextMenu contextMenu;
   String cfi = '';
   double percentage = 0.0;
@@ -248,66 +246,66 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
       ModalRoute.of(context)?.isCurrent ?? false;
 
   void prevPage() {
-    webViewController.evaluateJavascript(source: '''
+    webViewController.execute('''
       if (typeof clearSelection === 'function') { clearSelection(); }
       prevPage();
       ''');
   }
 
   void nextPage() {
-    webViewController.evaluateJavascript(source: '''
+    webViewController.execute('''
       if (typeof clearSelection === 'function') { clearSelection(); }
       nextPage();
       ''');
   }
 
   void prevChapter() {
-    webViewController.evaluateJavascript(source: '''
+    webViewController.execute('''
       prevSection()
       ''');
   }
 
   void nextChapter() {
-    webViewController.evaluateJavascript(source: '''
+    webViewController.execute('''
       nextSection()
       ''');
   }
 
   void setTranslationMode(TranslationModeEnum mode) {
-    webViewController.evaluateJavascript(source: '''
-      if (typeof reader.view !== 'undefined' && reader.view.setTranslationMode) {
+    webViewController.execute('''
+      if (typeof reader !== 'undefined' && typeof reader.view !== 'undefined' && reader.view.setTranslationMode) {
         reader.view.setTranslationMode('${mode.code}');
       }
       ''');
   }
 
   void setTranslationLevel(TranslationLevelEnum level) {
-    webViewController.evaluateJavascript(source: '''
-      if (typeof reader.view !== 'undefined' && reader.view.setTranslationLevel) {
+    webViewController.execute('''
+      if (typeof reader !== 'undefined' && typeof reader.view !== 'undefined' && reader.view.setTranslationLevel) {
         reader.view.setTranslationLevel('${level.code}');
       }
       ''');
   }
 
   void setAiBatchSize(int size) {
-    webViewController.evaluateJavascript(source: '''
-      if (typeof reader.view !== 'undefined' && reader.view.setAiBatchSize) {
+    webViewController.execute('''
+      if (typeof reader !== 'undefined' && typeof reader.view !== 'undefined' && reader.view.setAiBatchSize) {
         reader.view.setAiBatchSize($size);
       }
       ''');
   }
 
   void setAiWorkers(int n) {
-    webViewController.evaluateJavascript(source: '''
-      if (typeof reader.view !== 'undefined' && reader.view.setAiWorkers) {
+    webViewController.execute('''
+      if (typeof reader !== 'undefined' && typeof reader.view !== 'undefined' && reader.view.setAiWorkers) {
         reader.view.setAiWorkers($n);
       }
       ''');
   }
 
   void setTranslationColors(bool enabled, String colorsJson) {
-    webViewController.evaluateJavascript(source: '''
-      if (typeof reader.view !== 'undefined' && reader.view.setTranslationColors) {
+    webViewController.execute('''
+      if (typeof reader !== 'undefined' && typeof reader.view !== 'undefined' && reader.view.setTranslationColors) {
         reader.view.setTranslationColors($enabled, '$colorsJson');
       }
       ''');
@@ -330,9 +328,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
           ? <String, String>{}
           : await vocabularyDao.statuses(source.code);
       if (!mounted || source != _resolveBookSourceLanguage()) return;
-      await webViewController.evaluateJavascript(
-          source:
-              'if (typeof reader !== "undefined" && reader.view?.setVocabularyStatuses) reader.view.setVocabularyStatuses(${jsonEncode(statuses)});');
+      await webViewController.execute('if (typeof reader !== "undefined" && reader.view?.setVocabularyStatuses) reader.view.setVocabularyStatuses(${jsonEncode(statuses)});');
     } catch (error) {
       AnxLog.warning('Could not refresh vocabulary: $error');
     }
@@ -419,7 +415,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   }
 
   Future<void> goToPercentage(double value) async {
-    await webViewController.evaluateJavascript(source: '''
+    await webViewController.execute('''
       goToPercent($value); 
       ''');
   }
@@ -435,6 +431,12 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   }
 
   void restoreReaderFocus() {
+    // CEF may still hold GTK/browser focus after a page click dismissed the
+    // menu; release it so arrow keys reach Flutter again.
+    webViewController.setBrowserFocus(false);
+    webViewController.execute(
+      "try { window.__anxResetClickSuppress && window.__anxResetClickSuppress(); } catch (_) {}",
+    );
     readingPageKey.currentState?.requestReaderFocus();
   }
 
@@ -445,7 +447,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     String bc = convertDartColorToJs(readTheme.backgroundColor);
     String tc = convertDartColorToJs(readTheme.textColor);
 
-    webViewController.evaluateJavascript(source: '''
+    webViewController.execute('''
       changeStyle({
         backgroundColor: '#$bc',
         fontColor: '#$tc',
@@ -463,7 +465,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     styleTimer = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
       BookStyle style = bookStyle ?? Prefs().bookStyle;
-      webViewController.evaluateJavascript(source: '''
+      webViewController.execute('''
       changeStyle({
         fontSize: ${style.fontSize},
         spacing: ${style.lineHeight},
@@ -499,7 +501,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
       isDarkMode: isDarkMode,
       autoAdjust: Prefs().autoAdjustReadingTheme,
     );
-    webViewController.evaluateJavascript(source: '''
+    webViewController.execute('''
       changeStyle({
         backgroundImage: '$bgimgUrl',
         bgimgBlur: ${bgimg.blur},
@@ -510,7 +512,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   }
 
   void changeReadingRules(ReadingRules readingRules) {
-    webViewController.evaluateJavascript(source: '''
+    webViewController.execute('''
       readingFeatures({
         convertChineseMode: '${readingRules.convertChineseMode.name}',
         bionicReadingMode: ${readingRules.bionicReading},
@@ -519,7 +521,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   }
 
   void changeFont(FontModel font) {
-    webViewController.evaluateJavascript(source: '''
+    webViewController.execute('''
       changeStyle({
         fontName: '${font.name}',
         fontPath: '${font.path}',
@@ -528,23 +530,22 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   }
 
   void changePageTurnStyle(PageTurn pageTurnStyle) {
-    webViewController.evaluateJavascript(source: '''
+    webViewController.execute('''
       changeStyle({
         pageTurnStyle: '${pageTurnStyle.name}',
       })
     ''');
   }
 
-  void goToHref(String href) =>
-      webViewController.evaluateJavascript(source: "goToHref('$href')");
+  void goToHref(String href) => webViewController.execute("goToHref('$href')");
 
-  void goToCfi(String cfi) => webViewController.evaluateJavascript(
-      source: 'goToCfi(${jsonEncode(cfi)})');
+  void goToCfi(String cfi) =>
+      webViewController.execute('goToCfi(${jsonEncode(cfi)})');
 
   void addAnnotation(BookNote bookNote) {
     final noteContent =
         (bookNote.content).replaceAll('\n', ' ').replaceAll("'", "\\'");
-    webViewController.evaluateJavascript(source: '''
+    webViewController.execute('''
       addAnnotation({
         id: ${bookNote.id},
         type: '${bookNote.type}',
@@ -556,7 +557,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   }
 
   void addBookmark(BookmarkModel bookmark) {
-    webViewController.evaluateJavascript(source: '''
+    webViewController.execute('''
       addAnnotation({
         id: ${bookmark.id},
         type: 'bookmark',
@@ -568,13 +569,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   }
 
   void addBookmarkHere() {
-    webViewController.evaluateJavascript(source: '''
+    webViewController.execute('''
       addBookmarkHere()
       ''');
   }
 
   void removeAnnotation(String cfi) =>
-      webViewController.evaluateJavascript(source: "removeAnnotation('$cfi')");
+      webViewController.execute("removeAnnotation('$cfi')");
 
   void clearSearch() {
     ref.read(tocSearchProvider.notifier).clear();
@@ -589,7 +590,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     }
     _clearSearchHighlights();
     ref.read(tocSearchProvider.notifier).start(sanitized);
-    webViewController.evaluateJavascript(source: '''
+    webViewController.execute('''
       search('$sanitized', {
         'scope': 'book',
         'matchCase': false,
@@ -602,46 +603,51 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   Future<void> runAiBookSearch(String keyword) async {
     ref.read(tocSearchProvider.notifier).start(keyword);
     final escaped = jsonEncode(keyword);
-    await webViewController.evaluateJavascript(source: 'clearSearch()');
-    await webViewController.evaluateJavascript(
-      source:
-          'search($escaped, {"scope":"book","matchCase":false,"matchDiacritics":false,"matchWholeWords":false})',
-    );
+    await webViewController.execute('clearSearch()');
+    await webViewController.execute(
+        'search($escaped, {"scope":"book","matchCase":false,"matchDiacritics":false,"matchWholeWords":false})');
   }
 
   void _clearSearchHighlights() {
-    webViewController.evaluateJavascript(source: "clearSearch()");
+    webViewController.execute("clearSearch()");
   }
 
   Future<void> initTts({String? fromCfi}) async {
     if (fromCfi != null && fromCfi.isNotEmpty) {
-      await webViewController.evaluateJavascript(
-          source: "window.ttsFromCfi('$fromCfi')");
+      await webViewController.execute("window.ttsFromCfi('$fromCfi')");
     } else {
-      await webViewController.evaluateJavascript(source: "window.ttsHere()");
+      await webViewController.execute("window.ttsHere()");
     }
   }
 
-  void ttsStop() => webViewController.evaluateJavascript(source: "ttsStop()");
+  void ttsStop() => webViewController.execute("ttsStop()");
 
-  Future<String> ttsNext() async => (await webViewController
-          .callAsyncJavaScript(functionBody: "return await ttsNext()"))
-      ?.value;
+  Future<String> ttsNext() async => _jsString(
+        await webViewController.callAsyncJavaScript(
+          functionBody: "return await ttsNext()",
+        ),
+      );
 
-  Future<String> ttsPrev() async => (await webViewController
-          .callAsyncJavaScript(functionBody: "return await ttsPrev()"))
-      ?.value;
+  Future<String> ttsPrev() async => _jsString(
+        await webViewController.callAsyncJavaScript(
+          functionBody: "return await ttsPrev()",
+        ),
+      );
 
-  Future<String> ttsPrevSection() async => (await webViewController
-          .callAsyncJavaScript(functionBody: "return await ttsPrevSection()"))
-      ?.value;
+  Future<String> ttsPrevSection() async => _jsString(
+        await webViewController.callAsyncJavaScript(
+          functionBody: "return await ttsPrevSection()",
+        ),
+      );
 
-  Future<String> ttsNextSection() async => (await webViewController
-          .callAsyncJavaScript(functionBody: "return await ttsNextSection()"))
-      ?.value;
+  Future<String> ttsNextSection() async => _jsString(
+        await webViewController.callAsyncJavaScript(
+          functionBody: "return await ttsNextSection()",
+        ),
+      );
 
   Future<String> ttsPrepare() async =>
-      (await webViewController.evaluateJavascript(source: "ttsPrepare()"));
+      (await webViewController.evaluate("ttsPrepare()"));
 
   TtsSentence? _parseTtsSentence(dynamic value) {
     if (value is Map<dynamic, dynamic>) {
@@ -671,7 +677,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     final result = await webViewController.callAsyncJavaScript(
       functionBody: 'return ttsCurrentDetail()',
     );
-    return _parseTtsSentence(result?.value);
+    return _parseTtsSentence(result.value);
   }
 
   Future<List<TtsSentence>> ttsCollectDetails({
@@ -683,8 +689,11 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
       functionBody:
           'return ttsCollectDetails($count, ${includeCurrent ? 'true' : 'false'}, $offset)',
     );
-    return _parseTtsSentences(result?.value);
+    return _parseTtsSentences(result.value);
   }
+
+  String _jsString(EpubJavaScriptResult result) =>
+      result.value?.toString() ?? '';
 
   Future<void> ttsHighlightByCfi(String cfi) async {
     await webViewController.callAsyncJavaScript(
@@ -692,30 +701,26 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     );
   }
 
-  Future<bool> isFootNoteOpen() async => (await webViewController
-      .evaluateJavascript(source: "window.isFootNoteOpen()"));
+  Future<bool> isFootNoteOpen() async =>
+      (await webViewController.evaluate("window.isFootNoteOpen()"));
 
   void backHistory() {
-    webViewController.evaluateJavascript(source: "back()");
+    webViewController.execute("back()");
   }
 
   void forwardHistory() {
-    webViewController.evaluateJavascript(source: "forward()");
+    webViewController.execute("forward()");
   }
 
   void refreshToc() {
-    webViewController.evaluateJavascript(source: "refreshToc()");
+    webViewController.execute("refreshToc()");
   }
 
   Future<String> theChapterContent() async =>
-      await webViewController.evaluateJavascript(
-        source: "theChapterContent()",
-      );
+      (await webViewController.evaluate("theChapterContent()")).toString();
 
   Future<String> previousContent(int count) async =>
-      await webViewController.evaluateJavascript(
-        source: "previousContent($count)",
-      );
+      (await webViewController.evaluate("previousContent($count)")).toString();
 
   Future<String> _getCurrentChapterContent({int? maxCharacters}) async {
     final raw = await theChapterContent();
@@ -735,7 +740,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
           'return await getChapterContentByHref("${href.replaceAll('"', '\\"')}")',
     );
 
-    final value = result?.value;
+    final value = result.value;
     if (value is String) {
       return _normalizeChapterContent(value, maxCharacters);
     }
@@ -839,6 +844,11 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
       removeOverlay();
       return;
     }
+    // A tap on an interlinear hint opens its word instead of turning the page.
+    if (location['word'] != null) {
+      _openVocabularyWord([location['word']]);
+      return;
+    }
     final x = location['x'];
     final y = location['y'];
     final part = coordinatesToPart(x, y);
@@ -889,13 +899,13 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     }
   }
 
-  Future<void> renderAnnotations(InAppWebViewController controller) async {
+  Future<void> renderAnnotations(EpubWebViewController controller) async {
     List<BookNote> annotationList =
         await bookNoteDao.selectBookNotesByBookId(widget.book.id);
     String allAnnotations =
         jsonEncode(annotationList.map((e) => e.toJson()).toList())
             .replaceAll('\'', '\\\'');
-    controller.evaluateJavascript(source: '''
+    controller.execute('''
      const allAnnotations = $allAnnotations
      renderAnnotations()
     ''');
@@ -1202,9 +1212,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
       if (updatedLevels.isNotEmpty &&
           mounted &&
           cacheKey == _cacheLevel(_wordWiseWordCacheLevel)) {
-        await webViewController.evaluateJavascript(
-            source:
-                'window.reader?.view?.translator?.updateWordLevels(${jsonEncode(updatedLevels)})');
+        await webViewController.execute('window.reader?.view?.translator?.updateWordLevels(${jsonEncode(updatedLevels)})');
       }
     } catch (e) {
       _aiDebugLog('⚠️ [AI LEVEL REFINE QUEUE ERROR] $e');
@@ -1631,7 +1639,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     );
   }
 
-  Future<void> setHandler(InAppWebViewController controller) async {
+  Future<void> setHandler(EpubWebViewController controller) async {
     controller.addJavaScriptHandler(
         handlerName: 'onVocabularyWordTap', callback: _openVocabularyWord);
     controller.addJavaScriptHandler(
@@ -2038,6 +2046,10 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
             _translationWaitQueue.add(waiter);
             await waiter.future;
             if (!current()) {
+              // This request takes no slot, so pass the wake-up on.
+              if (_translationWaitQueue.isNotEmpty) {
+                _translationWaitQueue.removeAt(0).complete();
+              }
               return jsonEncode(List.filled(texts.length, '__ANX_CANCELLED__'));
             }
           }
@@ -2174,18 +2186,14 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     );
   }
 
-  Future<void> onWebViewCreated(InAppWebViewController controller) async {
+  Future<void> onWebViewCreated(EpubWebViewController controller) async {
     if (AnxPlatform.isAndroid) {
       await InAppWebViewController.setWebContentsDebuggingEnabled(true);
     }
     webViewController = controller;
     setHandler(controller);
+    // Translation settings are applied by onLoadEnd: the reader isn't loaded yet.
     _registerChapterContentBridge();
-
-    // Initialize translation mode based on book-specific settings
-    Future.delayed(const Duration(milliseconds: 300), () {
-      _applyTranslationSettings();
-    });
   }
 
   void removeOverlay() {
@@ -2229,7 +2237,7 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
     contextMenu = ContextMenu(
       settings: ContextMenuSettings(hideDefaultSystemContextMenuItems: true),
       onCreateContextMenu: (hitTestResult) async {
-        // webViewController.evaluateJavascript(source: "showContextMenu()");
+        // webViewController.execute("showContextMenu()");
       },
       onHideContextMenu: () {
         // removeOverlay();
@@ -2370,157 +2378,34 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
   }
 
   Widget readingInfoWidget() {
-    if (chapterCurrentPage == 0 && percentage == 0.0) {
-      return const SizedBox();
-    }
+    if (chapterCurrentPage == 0 && percentage == 0.0) return const SizedBox();
 
-    final readingInfoColor = Color(int.parse('0x$textColor')).withAlpha(150);
-    final iconColor = Color(int.parse('0x$textColor'));
-
-    Widget getWidget(ReadingInfoEnum readingInfoEnum, TextStyle textStyle) {
-      final batteryTextStyle = TextStyle(
-        color: iconColor,
-        fontSize: (textStyle.fontSize ?? 10) - 1,
-      );
-      final batteryIconSize = (textStyle.fontSize ?? 10) * 2.7;
-
-      final chapterTitleWidget = Text(
-        (chapterCurrentPage == 1 ? widget.book.title : chapterTitle),
-        style: textStyle,
-      );
-
-      final chapterProgressWidget = Text(
-        '$chapterCurrentPage/$chapterTotalPages',
-        style: textStyle,
-      );
-
-      final bookProgressWidget =
-          Text('${(percentage * 100).toStringAsFixed(2)}%', style: textStyle);
-
-      final timeWidget = MinuteClock(textStyle: textStyle);
-
-      final batteryWidget = FutureBuilder(
-          future: Battery().batteryLevel,
-          builder: (context, snapshot) {
-            if (snapshot.hasData) {
-              return Stack(
-                alignment: Alignment.center,
-                children: [
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                        0, (textStyle.fontSize ?? 10) * 0.08, 2, 0),
-                    child: Text('${snapshot.data}', style: batteryTextStyle),
-                  ),
-                  Icon(
-                    HeroIcons.battery_0,
-                    size: batteryIconSize,
-                    color: iconColor,
-                  ),
-                ],
-              );
-            } else {
-              return const SizedBox();
-            }
-          });
-
-      Widget batteryAndTimeWidget() => Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              batteryWidget,
-              const SizedBox(width: 5),
-              timeWidget,
-            ],
-          );
-
-      switch (readingInfoEnum) {
-        case ReadingInfoEnum.chapterTitle:
-          return chapterTitleWidget;
-        case ReadingInfoEnum.chapterProgress:
-          return chapterProgressWidget;
-        case ReadingInfoEnum.bookProgress:
-          return bookProgressWidget;
-        case ReadingInfoEnum.battery:
-          return batteryWidget;
-        case ReadingInfoEnum.time:
-          return timeWidget;
-        case ReadingInfoEnum.batteryAndTime:
-          return batteryAndTimeWidget();
-        case ReadingInfoEnum.none:
-          return const SizedBox(width: 30);
-      }
-    }
-
-    final readingInfo = Prefs().readingInfo;
-
-    final headerTextStyle = TextStyle(
-      color: readingInfoColor,
-      fontSize: readingInfo.header.fontSize,
-    );
-    final footerTextStyle = TextStyle(
-      color: readingInfoColor,
-      fontSize: readingInfo.footer.fontSize,
-    );
-
-    List<Widget> headerWidgets = [
-      getWidget(readingInfo.header.left, headerTextStyle),
-      getWidget(readingInfo.header.center, headerTextStyle),
-      getWidget(readingInfo.header.right, headerTextStyle),
-    ];
-
-    List<Widget> footerWidgets = [
-      getWidget(readingInfo.footer.left, footerTextStyle),
-      getWidget(readingInfo.footer.center, footerTextStyle),
-      getWidget(readingInfo.footer.right, footerTextStyle),
-    ];
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: EdgeInsets.only(
-            top: readingInfo.header.verticalMargin,
-            left: readingInfo.header.leftMargin,
-            right: readingInfo.header.rightMargin,
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: headerWidgets,
-          ),
-        ),
-        const Spacer(),
-        Padding(
-          padding: EdgeInsets.only(
-            bottom: readingInfo.footer.verticalMargin,
-            left: readingInfo.footer.leftMargin,
-            right: readingInfo.footer.rightMargin,
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: footerWidgets,
-          ),
-        ),
-      ],
+    return ReadingInfoBar(
+      settings: Prefs().readingInfo,
+      color: Color(int.parse('0x$textColor')),
+      chapterTitle: chapterCurrentPage == 1 ? widget.book.title : chapterTitle,
+      chapterPage: chapterCurrentPage,
+      chapterPages: chapterTotalPages,
+      bookProgress: percentage,
     );
   }
 
   Widget buildWebviewWithIOSWorkaround(
       BuildContext context, String url, String initialCfi) {
-    final webView = InAppWebView(
+    final generatedUrl = generateUrl(
+      url,
+      initialCfi,
+      backgroundColor: backgroundColor,
+      textColor: textColor,
+      isDarkMode: Theme.of(context).brightness == Brightness.dark,
+    );
+
+    final webView = EpubWebView(
+      url: generatedUrl,
       webViewEnvironment: webViewEnvironment,
-      initialUrlRequest: URLRequest(
-        url: WebUri(
-          generateUrl(
-            url,
-            initialCfi,
-            backgroundColor: backgroundColor,
-            textColor: textColor,
-            isDarkMode: Theme.of(context).brightness == Brightness.dark,
-          ),
-        ),
-      ),
       initialSettings: initialSettings,
       contextMenu: contextMenu,
-      onLoadStop: (controller, uri) => onWebViewCreated(controller),
+      onWebViewCreated: onWebViewCreated,
       onConsoleMessage: webviewConsoleMessage,
     );
 

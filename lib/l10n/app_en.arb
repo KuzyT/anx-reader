@@ -1,5 +1,6 @@
 {
   "@@locale": "en",
+  "developerUiPreview": "Anx UI preview",
   "appName": "Anx Reader",
   "appAbout": "About Anx Reader",
   "appVersion": "Version",
@@ -110,6 +111,8 @@
   "noAnimation": "No Animation",
   "slide": "Slide",
   "scroll": "Scroll",
+  "pageCurl": "Page Curl",
+  "pageCover": "Cover",
   "bookDeleted": "Book deleted",
   "importNBooksSelected": "{count, plural, one{1 book selected} other{{count} books selected}}",
   "importSupportTypes": "Support types: {types}",
@@ -264,8 +267,18 @@
   "importing": "Importing",
   "exportTo": "Export to {path}",
   "importCannotGetFilePath": "Cannot get file path",
+  "importRestoreDidNotFinish": "The backup restore did not finish. The previous library files were kept.",
+  "importQueuedRestartApp": "Backup verified. Restart Anx Reader to restore it. Your current library is kept.",
   "importSuccessRestartApp": "Import success, please restart the app",
   "importFailed": "Import failed: {error}",
+  "filePickerFailed": "Could not open the file picker. On Linux install zenity or kdialog.\n{error}",
+  "@filePickerFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
   "settingsSyncCompletedToast": "Show toast when sync completed",
   "settingsSyncAutoSync": "Auto sync",
   "settingsTranslate": "Translate",
@@ -485,6 +498,7 @@
   "syncNow": "Sync Now",
   "deeplKeyTip": "Please enter your DeepL API key, which can be obtained from the DeepL developer page",
   "syncMismatchTip": "Database version mismatch. The remote database (version {remoteVersion}) is newer than what your app supports (version {currentDbVersion}). Please update your app to the latest version.",
+  "syncOlderLibraryWarning": "The server has a library from an older or official version of the app (database version {remoteVersion}, yours is {currentDbVersion}). This app cannot read it.\n\nIf you upload, books on the server that are not on this device will be deleted. Continue only if this device has your whole library.",
   "dbUpdatedTip": "The database structure has been updated. Please update Anx Reader App on your other devices to ensure compatibility with the new database for smooth data synchronization.",
   "eInkMode": "E-ink Mode",
   "readingPageWritingDirection": "Writing Direction",
@@ -878,6 +892,7 @@
   "storageResetPath": "Reset to Default",
   "storagePathNotEmpty": "Please select an empty folder",
   "storageMigrationSuccess": "Migration completed. Please restart the app.",
+  "storageMigrationScheduled": "Restart Anx Reader to move your library into a new subfolder of the selected location. The original library is kept as a backup.",
   "storageMigrationFailed": "Migration failed. Data remains in the original location.",
   "storagePathPermissionLost": "Custom storage path is no longer accessible. Data has been reset to default location.",
   "storagePathNoPermission": "No write permission for the selected folder",
@@ -890,7 +905,7 @@
   "useBookStyles": "Use Book Styles",
   "useBookStylesDescription": "When enabled, the app will use the styling defined in the book instead of your custom settings for line height, font weight, text indent, letter spacing, and paragraph spacing",
   "historyBack": "Back",
-  "historyForward": "Forward", 
+  "historyForward": "Forward",
   "historyClose": "Close",
   "settingsAiUserPrompts": "User Prompts",
   "settingsAiUserPromptsAdd": "Add Prompt",
@@ -1011,5 +1026,32 @@
   "vocabularyActionError": "Action failed. Check your voice or AI settings and try again.",
   "vocabularyAddSelection": "Add to vocabulary",
   "vocabularySelectionTooLong": "Select a word or a short phrase (up to 240 characters).",
-  "vocabularyShare": "Share card"
+  "vocabularyShare": "Share card",
+  "syncEmptyLibraryUploadRejected": "Upload cancelled: local library has no books. Download remote data or add books first to avoid overwriting the cloud library.",
+  "notesJsonExportHint": "JSON export includes note positions and can be imported on another device to migrate annotations for this book.",
+  "notesJsonImport": "Import",
+  "notesJsonImportTitle": "Import notes JSON",
+  "notesJsonImportRisk": "Importing notes may update existing annotations that share the same position (CFI). Review the file before confirming. This does not replace WebDAV sync or merge entire libraries.",
+  "notesJsonImportNoMatch": "This JSON does not match the current book (MD5 / title+author). Import refused to avoid applying notes to the wrong book.",
+  "notesJsonImportFuzzyWarn": "Book MD5 does not match, but title and author do. Notes may be misaligned if the file content differs. Import anyway?",
+  "notesJsonImportSuccess": "Imported {count} notes",
+  "@notesJsonImportSuccess": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "notesJsonImportFailed": "Failed to read notes JSON file",
+  "notesJsonImportInvalid": "Invalid notes JSON format",
+  "settingsSyncWebdavUrlHint": "Enter a writable directory URL. The app creates an anx/ folder under it for sync data.",
+  "settingsAdvancedTrustUserCertificates": "Trust user / custom CA certificates",
+  "settingsAdvancedTrustUserCertificatesDesc": "Allow HTTPS with user-installed or self-signed certificates (e.g. private Nextcloud). Off by default; keep off on untrusted networks.",
+  "annotationColorPaletteTitle": "Annotation Color",
+  "annotationColorPresetsLabel": "Preset colors (tap to select, × to remove)",
+  "annotationColorAddPreset": "Save Preset",
+  "annotationColorResetSuccess": "Preset colors reset to default",
+  "annotationColorKeepAtLeastOne": "Keep at least one preset color",
+  "annotationColorRemovePresetTitle": "Remove Preset Color",
+  "annotationColorRemovePresetConfirm": "Remove this color from quick presets? Existing highlights will not be affected."
 }

@@ -93,7 +93,8 @@ class DeepLTranslateProvider extends TranslateServiceProvider {
               'text': chunk,
               'target_lang': mapLanguageCode(to),
               if (from != LangListEnum.auto)
-                'source_lang': mapLanguageCode(from),
+                // DeepL accepts regional variants only as a target.
+                'source_lang': mapLanguageCode(from).split('-').first,
               if (contextText != null && contextText.isNotEmpty)
                 'context': contextText
             },

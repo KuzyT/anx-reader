@@ -114,9 +114,7 @@ class AiProviders extends _$AiProviders {
       AiTranslateProvider.cancelTranslation();
       final readingPage = readingPageKey.currentState;
       if (readingPage != null && readingPage.mounted) {
-        epubPlayerKey.currentState?.webViewController.evaluateJavascript(
-            source:
-                "if (window.reader && window.reader.view && window.reader.view.cancelAndClear) { window.reader.view.cancelAndClear(); }");
+        epubPlayerKey.currentState?.webViewController.execute("if (window.reader && window.reader.view && window.reader.view.cancelAndClear) { window.reader.view.cancelAndClear(); }");
       }
     } catch (_) {}
     ref.notifyListeners();

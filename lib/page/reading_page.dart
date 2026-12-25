@@ -10,6 +10,7 @@ import 'package:anx_reader/enums/sync_direction.dart';
 import 'package:anx_reader/enums/sync_trigger.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
+import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/models/ai_quick_prompt_chip.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/models/read_theme.dart';
@@ -93,6 +94,7 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   @override
   void initState() {
     _readerFocusNode = FocusNode(debugLabel: 'reading_page_focus');
+    HardwareKeyboard.instance.addHandler(_globalReaderKeyHandler);
 
     // Initialize AI panel sizes from persistent storage
     _aiChatWidth = Prefs().aiPanelWidth;
@@ -159,19 +161,32 @@ class ReadingPageState extends ConsumerState<ReadingPage>
     // if (_volumeKeyListenerAttached) {
     //   unawaited(_volumeKeyBoard.removeListener());
     // }
+    HardwareKeyboard.instance.removeHandler(_globalReaderKeyHandler);
     _readerFocusNode.dispose();
     super.dispose();
   }
 
   void requestReaderFocus() {
-    if (bottomBarOffstage && !_readerFocusNode.hasFocus) {
-      _readerFocusNode.requestFocus();
-    }
+    if (!bottomBarOffstage) return;
+    // Always re-claim focus after overlays (selection menu / note field).
+    _readerFocusNode.requestFocus();
   }
+
+  /// Public entry for overlays (note field, search) that need the keyboard.
+  void releaseReaderFocusForChrome() => _releaseReaderFocus();
 
   void _releaseReaderFocus() {
     if (_readerFocusNode.hasFocus) {
       _readerFocusNode.unfocus();
+    }
+    // Linux CEF keeps an internal "browser focused" flag and will eat keys
+    // (TOC search, Write Idea, etc.). Blur the document and clear CEF focus.
+    if (AnxPlatform.isLinux) {
+      final c = epubPlayerKey.currentState?.webViewController;
+      c?.execute(
+        "try { document.activeElement && document.activeElement.blur(); } catch (_) {}",
+      );
+      c?.setBrowserFocus(false);
     }
   }
 
@@ -201,13 +216,51 @@ class ReadingPageState extends ConsumerState<ReadingPage>
   //   }
   // }
 
-  KeyEventResult _handleReaderKeyEvent(FocusNode node, KeyEvent event) {
-    if (!_readerFocusNode.hasFocus) {
+  bool _isEditingText() {
+    final focus = FocusManager.instance.primaryFocus;
+    final ctx = focus?.context;
+    if (ctx == null) return false;
+    return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  /// CEF steals GTK focus after clicks into the reader, so Flutter [Focus]
+  /// page-turn shortcuts stop after the first key. Handle them globally while
+  /// chrome is hidden, but never when a text field is focused (search, etc.).
+  ///
+  /// Volume keys work the same way everywhere: the reader can lose focus to the
+  /// WebView or a closed overlay, and then they would only change the volume.
+  bool _globalReaderKeyHandler(KeyEvent event) {
+    final isVolumeKey = _isPageTurnVolumeKey(event);
+    if (!AnxPlatform.isLinux && !isVolumeKey) return false;
+    if (!mounted || !bottomBarOffstage) return false;
+    if (isVolumeKey && !(ModalRoute.of(context)?.isCurrent ?? false)) {
+      return false;
+    }
+    if (_isEditingText()) return false;
+    // When Flutter still has focus, the Focus widget handles keys.
+    if (_readerFocusNode.hasFocus) return false;
+    if (event is! KeyDownEvent && !isVolumeKey) return false;
+    final result =
+        _handleReaderKeyEvent(_readerFocusNode, event, requireFocus: false);
+    return result == KeyEventResult.handled;
+  }
+
+  bool _isPageTurnVolumeKey(KeyEvent event) =>
+      Prefs().volumeKeyTurnPage &&
+      (event.physicalKey == PhysicalKeyboardKey.audioVolumeUp ||
+          event.physicalKey == PhysicalKeyboardKey.audioVolumeDown);
+
+  KeyEventResult _handleReaderKeyEvent(FocusNode node, KeyEvent event,
+      {bool requireFocus = true}) {
+    if (requireFocus && !_readerFocusNode.hasFocus) {
       return KeyEventResult.ignored;
     }
 
     if (event is! KeyDownEvent) {
-      return KeyEventResult.ignored;
+      // Swallow repeats and key-up too, or a longer press changes the volume.
+      return _isPageTurnVolumeKey(event)
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
     }
 
     final logicalKey = event.logicalKey;
@@ -256,15 +309,13 @@ class ReadingPageState extends ConsumerState<ReadingPage>
       }
     }
 
-    if (Prefs().volumeKeyTurnPage) {
+    if (_isPageTurnVolumeKey(event)) {
       if (event.physicalKey == PhysicalKeyboardKey.audioVolumeUp) {
         epubPlayerKey.currentState?.prevPage();
-        return KeyEventResult.handled;
-      }
-      if (event.physicalKey == PhysicalKeyboardKey.audioVolumeDown) {
+      } else {
         epubPlayerKey.currentState?.nextPage();
-        return KeyEventResult.handled;
       }
+      return KeyEventResult.handled;
     }
 
     return KeyEventResult.ignored;
@@ -466,12 +517,10 @@ class ReadingPageState extends ConsumerState<ReadingPage>
           bool shouldTrigger;
           switch (delayLevel) {
             case 1: // 30 minutes
-              shouldTrigger =
-                  now.difference(lastTimestamp).inMinutes >= 30;
+              shouldTrigger = now.difference(lastTimestamp).inMinutes >= 30;
               break;
             case 2: // 3 hours
-              shouldTrigger =
-                  now.difference(lastTimestamp).inHours >= 3;
+              shouldTrigger = now.difference(lastTimestamp).inHours >= 3;
               break;
             case 3: // Next day (cross midnight)
               shouldTrigger = now.year != lastTimestamp.year ||
@@ -479,12 +528,10 @@ class ReadingPageState extends ConsumerState<ReadingPage>
                   now.day != lastTimestamp.day;
               break;
             case 4: // 3 days
-              shouldTrigger =
-                  now.difference(lastTimestamp).inDays >= 3;
+              shouldTrigger = now.difference(lastTimestamp).inDays >= 3;
               break;
             case 5: // 1 week
-              shouldTrigger =
-                  now.difference(lastTimestamp).inDays >= 7;
+              shouldTrigger = now.difference(lastTimestamp).inDays >= 7;
               break;
             default:
               shouldTrigger = true;

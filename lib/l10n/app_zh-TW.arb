@@ -110,6 +110,8 @@
   "noAnimation": "無動畫",
   "slide": "滑動",
   "scroll": "捲動",
+  "pageCurl": "仿真翻頁",
+  "pageCover": "覆蓋翻頁",
   "bookDeleted": "書籍已刪除",
   "importNBooksSelected": "{count, plural, =0{尚未選取任何書籍} other{已選取 {count} 本書}}",
   "importSupportTypes": "支援格式：{types}",
@@ -263,8 +265,18 @@
   "importing": "匯入中",
   "exportTo": "匯出至 {path}",
   "importCannotGetFilePath": "無法取得檔案路徑",
+  "importRestoreDidNotFinish": "備份還原未完成，原書庫檔案已保留。",
+  "importQueuedRestartApp": "備份已驗證。重新啟動 Anx Reader 後還原，目前的書庫會保留。",
   "importSuccessRestartApp": "匯入成功，請重新啟動 App。",
   "importFailed": "匯入失敗：{error}",
+  "filePickerFailed": "無法開啟檔案選擇器。Linux 請安裝 zenity 或 kdialog。\n{error}",
+  "@filePickerFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
   "settingsSyncCompletedToast": "同步完成時顯示浮動通知",
   "settingsSyncAutoSync": "自動同步",
   "settingsTranslate": "翻譯",
@@ -350,7 +362,7 @@
   "statisticJustNow": "剛剛",
   "statisticMinutesAgo": "{count, plural, other{{count} 分鐘前}}",
   "statisticHoursAgo": "{count, plural, other{{count} 小時前}}",
-  "statisticYesterday": "昨天",
+  "statisticYesterday": "{count, plural, =1{昨天} other{{count}天前}}",
   "statisticDaysAgo": "{count, plural, other{{count} 天前}}",
   "statisticMonthsAgo": "{count, plural, other{{count} 個月前}}",
   "statisticYearsAgo": "{count, plural, other{{count} 年前}}",
@@ -827,6 +839,7 @@
   "storageResetPath": "恢復默認",
   "storagePathNotEmpty": "請選擇一個空文件夾",
   "storageMigrationSuccess": "遷移完成，請重啟應用。",
+  "storageMigrationScheduled": "重新啟動安讀後，書庫將移至所選位置下的新資料夾。原書庫會保留為備份。",
   "storageMigrationFailed": "遷移失敗，數據仍在原位置。",
   "storagePathPermissionLost": "自訂儲存路徑已不可存取，資料已重設至預設位置。",
   "storagePathNoPermission": "所選資料夾無寫入權限",
@@ -891,5 +904,12 @@
   "aiModelSwitchTitle": "切換模型",
   "aiModelEnterManually": "輸入模型名稱",
   "aiModelOrSelectBelow": "或從列表中選擇：",
-  "aiChatFontSize": "字體大小"
+  "aiChatFontSize": "字體大小",
+  "annotationColorPaletteTitle": "標註調色盤",
+  "annotationColorPresetsLabel": "預設顏色（點擊選擇，點 × 移除）",
+  "annotationColorAddPreset": "存為預設",
+  "annotationColorResetSuccess": "已恢復預設顏色",
+  "annotationColorKeepAtLeastOne": "至少保留一個預設顏色",
+  "annotationColorRemovePresetTitle": "移除預設顏色",
+  "annotationColorRemovePresetConfirm": "從快捷列移除此預設顏色？已有的標註不會受影響。"
 }

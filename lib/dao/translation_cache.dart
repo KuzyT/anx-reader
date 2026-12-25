@@ -9,6 +9,14 @@ String translationCacheLevel(
 /// Cache is keyed by (book_id, level, original_text).
 /// Independent of AI model — same cache works across model switches.
 class TranslationCacheDao {
+  /// Older Android SQLite builds allow at most 999 variables per statement.
+  static const int _maxTextsPerQuery = 500;
+  static Iterable<List<String>> _queryChunks(List<String> texts) sync* {
+    for (var i = 0; i < texts.length; i += _maxTextsPerQuery) {
+      yield texts.skip(i).take(_maxTextsPerQuery).toList();
+    }
+  }
+
   static final TranslationCacheDao _instance = TranslationCacheDao._internal();
   factory TranslationCacheDao() => _instance;
   TranslationCacheDao._internal();
@@ -20,17 +28,18 @@ class TranslationCacheDao {
     if (originals.isEmpty) return {};
     final db = await DBHelper().database;
 
-    // SQLite IN clause with placeholders
-    final placeholders = List.filled(originals.length, '?').join(', ');
-    final rows = await db.rawQuery(
-      'SELECT original_text, translated_text FROM tb_translation_cache '
-      'WHERE book_id = ? AND level = ? AND original_text IN ($placeholders)',
-      [bookId, level, ...originals],
-    );
-
     final result = <String, String>{};
-    for (final row in rows) {
-      result[row['original_text'] as String] = row['translated_text'] as String;
+    for (final texts in _queryChunks(originals)) {
+      final placeholders = List.filled(texts.length, '?').join(', ');
+      final rows = await db.rawQuery(
+        'SELECT original_text, translated_text FROM tb_translation_cache '
+        'WHERE book_id = ? AND level = ? AND original_text IN ($placeholders)',
+        [bookId, level, ...texts],
+      );
+      for (final row in rows) {
+        result[row['original_text'] as String] =
+            row['translated_text'] as String;
+      }
     }
     return result;
   }
@@ -89,19 +98,23 @@ class TranslationCacheDao {
       whereArgs.addAll([level, prefix.length, prefix]);
     }
 
+    var count = 0;
     if (originals != null && originals.isNotEmpty) {
-      // SQLite IN clause with placeholders
-      // Note: If too many originals, might need batching, but usually it's one page/chapter.
-      final placeholders = List.filled(originals.length, '?').join(', ');
-      where += ' AND original_text IN ($placeholders)';
-      whereArgs.addAll(originals);
+      for (final texts in _queryChunks(originals)) {
+        final placeholders = List.filled(texts.length, '?').join(', ');
+        count += await db.delete(
+          'tb_translation_cache',
+          where: '$where AND original_text IN ($placeholders)',
+          whereArgs: [...whereArgs, ...texts],
+        );
+      }
+    } else {
+      count = await db.delete(
+        'tb_translation_cache',
+        where: where,
+        whereArgs: whereArgs,
+      );
     }
-
-    final count = await db.delete(
-      'tb_translation_cache',
-      where: where,
-      whereArgs: whereArgs,
-    );
     debugPrint(
         '🗑️ [CACHE CLEAR SPECIFIC] Cleared $count entries (bookId=$bookId, level=$level, textsCount=${originals?.length ?? 'ALL'})');
     return count;

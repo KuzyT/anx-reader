@@ -20,6 +20,11 @@ async function fixture(handler, html = '<p>Olá, mundo!</p>') {
   const translator = new Translator()
   window.flutter_inappwebview = { callHandler: handler }
   translator.observeDocument(frame.contentDocument, () => 'epubcfi(/6/2!/4/2:0)')
+  // Same route as View: a click on a hint reports its word.
+  frame.contentDocument.addEventListener('click', event => {
+    const word = translator.vocabularyWordAt(event)
+    if (word) handler('onVocabularyWordTap', word)
+  })
   translator.setTranslationLevel('a1')
   return { translator, frame, p: frame.contentDocument.querySelector('p') }
 }
@@ -46,21 +51,25 @@ try {
   check(p.querySelectorAll('rt').length === 1 && p.querySelector('rt').textContent === 'мир', 'personal states override CEFR')
   const known = p.querySelector('[data-vocabulary-word="Olá"]')
   known.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-  check(taps.length === 1 && taps[0].translation === 'Привет' && taps[0].contextText === 'Olá, mundo!' && taps[0].cfi === 'epubcfi(/6/2!/4/2:0)', 'tap keeps hidden translation, original context and original CFI')
-  known.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 1, clientY: 1 }))
-  known.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1, clientX: 100, clientY: 100 }))
+  p.querySelector('ruby > span').dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  check(taps.length === 0, 'original text leaves the click to the page')
+  known.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
+  check(taps.length === 1 && taps[0].translation === 'Привет' && taps[0].contextText === 'Olá, mundo!' && taps[0].cfi === 'epubcfi(/6/2!/4/2:0)', 'keyboard keeps hidden translation, original context and original CFI')
+  const learning = p.querySelector('ruby[data-vocabulary-word="mundo"]'), hint = learning.querySelector('rt')
+  hint.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 1, clientY: 1 }))
+  hint.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1, clientX: 100, clientY: 100 }))
   check(taps.length === 1, 'drag does not open word menu')
   const selection = frame.contentDocument.getSelection()
   const range = frame.contentDocument.createRange()
   range.selectNodeContents(known)
   selection.addRange(range)
-  known.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  hint.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   check(taps.length === 1, 'selection does not open word menu')
   selection.removeAllRanges()
   known.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
   check(taps.length === 2, 'keyboard opens word menu')
   translator.observeDocument(frame.contentDocument)
-  known.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  hint.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   check(taps.length === 3, 'reobserving a document does not duplicate tap handlers')
   let annotations = 0
   const annotationClick = event => {
@@ -70,18 +79,18 @@ try {
   }
   // View installs annotation capture after the translator has observed the doc.
   frame.contentDocument.addEventListener('click', annotationClick, true)
-  known.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  hint.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
   check(annotations === 1 && taps.length === 3, 'annotation capture wins over vocabulary')
   frame.contentDocument.removeEventListener('click', annotationClick, true)
   const link = frame.contentDocument.createElement('a')
   link.href = '#example'
-  known.replaceWith(link)
-  link.append(known)
+  learning.replaceWith(link)
+  link.append(learning)
   let links = 0
   link.addEventListener('click', event => { event.preventDefault(); links++ })
-  known.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  hint.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
   check(links === 1 && taps.length === 3, 'links keep their own action')
-  link.replaceWith(known)
+  link.replaceWith(learning)
   translator.setVocabularyStatuses({})
   translator.setTranslationLevel('a1')
   translator.setTranslationColors(true, JSON.stringify({ a1: '#008000', b1: '#0000ff' }))

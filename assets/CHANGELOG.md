@@ -1,11 +1,48 @@
-# Changelog
-
 ## 1.15.0
-- Chore(ui): Drop experimental forui redesign; keep Material shell and prior issue fixes
+- Feat(reader): Add realistic page curl for left-to-right horizontal EPUBs, including across chapters. Turning back lays the previous page back over the current one. Try it in Style → Page Turning Method (#1020) Thanks @stdinin
+- Feat(reader): Add Cover for left-to-right horizontal EPUBs: slide the current page away or bring the previous page back over it
+- Feat(reader): Add single-page and two-page layouts, continuous scrolling, and zoom for PDF and other fixed-layout books; fix rendering errors and restore the last reading position (#991) Thanks @Serprogramming
+- Feat(reader): Create custom highlight colors and filter annotations by color (#1040) Thanks @ihateninjas258
+- Feat(notes): Export and import annotations for individual books as JSON. Book matching uses MD5, title, and author so notes can move between devices (#898, #911)
+- Feat(search): Add in-app search results with configurable search engine and display modes (#894)
+- Feat(linux): Download Linux AppImage and tar.gz packages with the CEF reader (#952)
+- Perf(reader): Animate Slide and Cover on page-sized layers without moving the live reading viewport during the animation. Update reading progress only when a turn completes
+- Fix(reader): Keep text and inline images in the same positions during and after EPUB page turns
+- Improve(reader): Give Slide and Cover a soft moving page-edge shadow that disappears when the turn ends
+- Fix(reader): Keep rapid horizontal swipes in page-turn animations instead of letting the reading track scroll freely
+- Fix(reader): Preserve text selection when advancing across pages within an EPUB chapter
+- Fix(reader): Keep wallpaper patterns continuous across the curl crease and give the reverse side a matte finish
+- Fix(reader): Fall back to Slide if the saved page-turn setting is unrecognized
+- Fix(reader): Reduce cross-page selection jitter and ignore callbacks from old selections (#1040) Thanks @ihateninjas258
+- Fix(windows): Keep reading without repeated battery errors when battery status is unavailable (#1041)
+- Ci(android): Resolve the Android App Bundle from the project root during Play testing releases
+- Perf(reader): Speed up table-of-contents generation in large books (#1042) Thanks @zolicat
+- Fix(backup): Verify ZIP backups before restoring on restart, and keep the original library (#1043) Thanks @zolicat
+- Fix(webdav): Verify database snapshots before publishing and preserve the remote copy when safe replacement is not supported (#1044) Thanks @zolicat
+- Fix(windows): Verify custom storage migrations on restart and keep the original library as a backup (#1035)
+- Feat(l10n): Add Persian translation and a language-picker entry (#1014)
+- Feat(l10n): Add Vietnamese translation and a language-picker entry (#1016)
+- Fix(reader): Keep horizontal EPUB swipes on page boundaries when animations are off (#899)
+- Fix(webdav): Use separate visible folders for connection tests and clean up after failures (#1023)
+- Fix(windows): Use the system's normal shutdown path to avoid hanging after the window closes (#1009)
+- Fix(pdf): Skip invalid outline bookmarks so they do not block PDF imports (#1037)
+- Fix(reader): Preserve paragraph spacing above 3 when reloading book styles (#1036)
+- Fix(ai): Skip blank keys during API key rotation (#1025)
+- Fix(reader): Keep oversized images within the content area in continuous scroll mode while preserving their aspect ratio (#1001) Thanks @mattuylee
+- Fix(desktop): Hide the window immediately on close and bound resource cleanup with timeouts to avoid shutdown freezes (#1000) Thanks @1Cookie2gavh
+- Fix(log): Keep the app usable when log files cannot be created, written, read, or exported (#999) Thanks @1Cookie2gavh
+- Feat(ai): Add Requesty as a built-in OpenAI-compatible AI service (#994) Thanks @1Cookie2gavh
+- Fix(l10n): Restore day-count plurals in Traditional Chinese reading statistics (#993) Thanks @owgreen-dev
+- Ci(android): Play Store beta CI now completes Closed testing (alpha) and Open testing (beta) tracks so testers can download without a Console roll-out
+- Ci(android): Play Store alpha uploads to the internal track now publish as completed so testers can download without a Console roll-out
+- Fix(sync): Reject WebDAV database upload when the local library has no non-deleted books, to avoid wiping the cloud library with an empty DB (#911, #898 mitigation)
+- Fix(webdav): Follow 301/307/308 redirects (vendored webdav_client) so AList-style redirect strategies work (#345)
+- Fix(android): Optional setting to trust user-installed / custom CA certificates for HTTPS WebDAV (e.g. private Nextcloud) (#719)
+- Feat(sync): WebDAV URL hint — fill a writable directory; the app creates `anx/` under it
+- Feat(android): Long-press expands CJK selection to a word (Intl.Segmenter); selection handles remain freely draggable
 - Fix(reader): Honor writing-direction setting for EPUBs that set writing-mode on body (e.g. vertical Japanese books) (#867)
 - Fix(log): Silence Chromium iframe sandbox WebView warning that already had an ignore entry but failed exact match due to trailing period (#877)
 - Ci: Upgrade lock-threads to v6 and use github.token so lock-closed-issues stops failing daily on long GITHUB_TOKEN secrets
-- Feat(search): Add in-app search results with configurable search engine and display modes (#894)
 - Feat(ai): Add configurable delay threshold for auto-summary when reopening a book (#922)
 - Feat(ai): Make custom user prompts available in the Home AI tab for parity with reader AI (#853)
 - Fix(bookshelf): Show book file format in detail metadata so users can see the extension inside the app (#910)
@@ -16,20 +53,64 @@
 - Fix(ai): Avoid native WebView2 crash when running book content search on Windows (#978) Thanks @bazzdug-arch
 - Perf(reader): Reduce Android reading-page scroll jank by deferring relocate during scroll (#914) Thanks @dddXzz
 - Fix(reader): Restore reader keyboard focus after clearing text selection / closing context menu (#967, #966) Thanks @zyx-31415
-- Fix(reader): Open selection menu on single-word long-press on Android (#990, #968, #900)
-- Fix(sync): Rename local book file when saving a new title so WebDAV uploads use the updated name (#989)
+- Fix(reader): Open selection menu on single-word long-press on Android (#990, #968, #900) Thanks @tobernguyen
+- Fix(sync): Strip special characters (e.g. # @ $ %) from file names on import so WebDAV servers like Jianguoyun accept uploads (#989)
 - Feat(appearance): Disable open-book animation, page transitions, and dialog motion when e-ink mode is on (#986)
-- Fix(bookshelf): Make group rename obvious (edit icon) and seed new groups with the book title instead of "..." (#972)
+- Fix(bookshelf): Make group rename more obvious with an edit icon (#972)
 - Fix(ai): Preserve Gemini thought_signature across tool-call round-trips so thinking models work with tools (#977)
 - Fix(reader): Page-turn keys clear selection and turn pages instead of panning while text is selected (#966)
 - Fix(ai): Null-safe custom provider config parsing and clearer errors when required fields or response shape are invalid (#868)
 - Fix(ai): Quick prompt chips insert into the composer for editing; long-press still sends immediately (#969)
+- Fix(ai): Make the Add Prompt button in AI settings full-width to match the surrounding rows
+- Fix(ai): Fix AI settings showing a grey error screen on fresh installs and provider edits failing to save, by restoring generated AiProvider JSON serialization with lenient converters
+- Chore(android): Target Android 16 (API 36) and upgrade to Google Play Billing Library 8 to meet Google Play requirements
+- Feat(developer): Preview experimental controls, surfaces and overlays in Developer Options. This is a preview only and does not replace the app interface
 
+- Feat(reader): 新增仿真翻页：从左到右的横排 EPUB 可跨章节卷页，向后翻时将上一页盖回。入口：阅读器「样式 → 翻页方式」(#1020) 感谢 @stdinin
+- Feat(reader): 新增覆盖翻页：横排 EPUB 向前移开当前页，向后将上一页盖回来（从左到右阅读）
+- Feat(reader): PDF 等固定版式书籍新增单页、双页、连续滚动和缩放，并修复渲染错误与阅读位置恢复 (#991) 感谢 @Serprogramming
+- Feat(reader): 新增自定义高亮颜色，并可按颜色筛选批注 (#1040) 感谢 @ihateninjas258
+- Feat(notes): 支持按书以 JSON 导入和导出批注。通过文件 MD5、书名和作者匹配，便于在不同设备间迁移 (#898, #911)
+- Feat(search): 支持应用内搜索结果显示，可配置搜索引擎和显示方式 (#894)
+- Feat(linux): 新增 Linux AppImage 和 tar.gz 安装包，内置 CEF 阅读器 (#952)
+- Perf(reader): 滑动和覆盖翻页使用页宽图层，动画不拖动正文视口；翻页完成后才更新进度
+- Fix(reader): 修复 EPUB 翻页动画中与落定后文字和行内图片位置不一致的问题
+- Improve(reader): 滑动和覆盖翻页加入随纸边移动的柔和阴影，翻页结束后消失
+- Fix(reader): 修复横排 EPUB 快速连续滑动时退出翻页动画、变成自由滚动的问题
+- Fix(reader): 保留 EPUB 同一章节内的跨页选区
+- Fix(reader): 仿真翻页的壁纸图案在折痕上保持连续，纸背采用哑光效果
+- Fix(reader): 无法识别已保存的翻页方式时回退到滑动翻页
+- Fix(reader): 缓解跨页选字抖动，并忽略旧选区的延迟回调 (#1040) 感谢 @ihateninjas258
+- Fix(windows): 无法读取电量时，阅读器不再反复触发电量查询错误 (#1041)
+- Ci(android): Play 测试发布从项目根目录查找 Android App Bundle
+- Perf(reader): 加快大型书籍的目录生成 (#1042) 感谢 @zolicat
+- Fix(backup): 验证 ZIP 备份后在重启时恢复，并保留原书库 (#1043) 感谢 @zolicat
+- Fix(webdav): 校验数据库快照后再发布，服务端不支持安全替换时保留原备份 (#1044) 感谢 @zolicat
+- Fix(windows): 在重启时验证自定义存储迁移，并保留旧书库作为备份 (#1035)
+- Feat(l10n): 新增波斯语翻译和语言设置入口 (#1014)
+- Feat(l10n): 新增越南语翻译和语言设置入口 (#1016)
+- Fix(reader): 修复关闭翻页动画时横滑 EPUB 卡在两页之间的问题 (#899)
+- Fix(webdav): 为每次连接测试创建独立的可见目录，失败后也尝试清理 (#1023)
+- Fix(windows): 使用系统正常退出流程，避免关闭窗口后进程卡住 (#1009)
+- Fix(pdf): 跳过目录中失效的书签，避免它们阻断 PDF 导入 (#1037)
+- Fix(reader): 重新加载书籍样式时保留大于 3 的段间距 (#1036)
+- Fix(ai): 轮换 API 密钥时跳过空白密钥 (#1025)
+- Fix(reader): 连续滚动模式下将过大图片限制在内容区域内，并保持图片比例 (#1001) 感谢 @mattuylee
+- Fix(desktop): 关闭时立即隐藏窗口，并为资源清理设置超时，避免退出卡顿 (#1000) 感谢 @1Cookie2gavh
+- Fix(log): 日志文件无法创建、写入、读取或导出时安全降级，避免应用卡死或异常 (#999) 感谢 @1Cookie2gavh
+- Feat(ai): 新增内置 Requesty AI 服务，支持 OpenAI 兼容接口 (#994) 感谢 @1Cookie2gavh
+- Fix(l10n): 修复繁体中文阅读统计中的天数复数显示 (#993) 感谢 @owgreen-dev
+- Ci(android): Play 商店 beta CI 现会将版本同步发布到 Closed testing（alpha）与 Open testing（beta）并设为 completed，测试者无需在 Console 手动发布即可下载
+- Ci(android): Play 商店 alpha 上传至 internal 轨道时自动设为 completed，测试者无需在 Console 手动发布即可下载
+- Fix(sync): 本地书库无未删除书籍时拒绝上传 WebDAV 数据库，避免用空库覆盖云端 (#911, #898 缓解)
+- Fix(webdav): 跟随 301/307/308 重定向（vendored webdav_client），兼容 AList 等 302 策略 (#345)
+- Fix(android): 新增可选设置以信任用户安装/自定义 CA 证书，便于私有 Nextcloud 等 HTTPS WebDAV (#719)
+- Feat(sync): WebDAV URL 提示——填写可写入目录，应用会在其下创建 `anx/`
+
+- Feat(android): 长按单字 CJK 选区通过 Intl.Segmenter 扩展为词语，仍可自由拖动手柄调整选区
 - Fix(reader): 修复部分 EPUB（如在 body 上设置竖排 writing-mode）忽略写作方向设置的问题 (#867)
 - Fix(log): 修复因句末句点导致精确匹配失败、未能屏蔽 Chromium iframe sandbox WebView 警告的问题 (#877)
 - Ci: 升级 lock-threads 至 v6 并改用 github.token，避免 lock-closed-issues 因过长 GITHUB_TOKEN 每日失败
-- Chore(ui): 撤销实验性 forui 界面改造，恢复 Material 壳层并保留此前 issue 修复
-- Feat(search): 支持应用内搜索结果显示，可配置搜索引擎和显示方式 (#894)
 - Feat(ai): 新增自动摘要延迟阈值配置，可控制重新打开书籍时的摘要触发时机 (#922)
 - Feat(ai): 让自定义用户提示词在首页 AI 标签页中可用，并与阅读器 AI 保持一致 (#853)
 - Fix(bookshelf): 在书籍详情元数据中显示文件格式，方便用户在应用内查看扩展名 (#910)
@@ -40,14 +121,18 @@
 - Fix(ai): 修复 Windows 上书籍内容搜索触发原生 WebView2 崩溃的问题 (#978) 感谢 @bazzdug-arch
 - Perf(reader): 优化 Android 阅读页滚动卡顿，滚动期间推迟 relocate (#914) 感谢 @dddXzz
 - Fix(reader): 修复清除选区/关闭上下文菜单后阅读器键盘焦点未恢复的问题 (#967, #966) 感谢 @zyx-31415
-- Fix(reader): 修复 Android 长按选中单字不弹出菜单的问题 (#990, #968, #900)
-- Fix(sync): 保存书名时同步重命名本地文件，避免 WebDAV 仍上传旧文件名 (#989)
+- Fix(reader): 修复 Android 长按选中单字不弹出菜单的问题 (#990, #968, #900) 感谢 @tobernguyen
+- Fix(sync): 导入时移除文件名中的特殊字符（如 # @ $ %），避免坚果云等 WebDAV 拒绝上传 (#989)
 - Feat(appearance): 开启墨水屏模式时关闭开书动画、页面转场与弹窗动画 (#986)
-- Fix(bookshelf): 分组命名入口更明显，新建分组默认使用书名而非 "..." (#972)
+- Fix(bookshelf): 分组重命名入口增加编辑图标，更加明显 (#972)
 - Fix(ai): 修复 Gemini 工具调用时缺失 thought_signature 导致思考模型报错的问题 (#977)
 - Fix(reader): 选中文本时方向键/翻页键先清除选区再翻页，避免页面平移 (#966)
 - Fix(ai): 自定义供应商配置解析更空安全，并在必填项或响应格式异常时给出明确错误 (#868)
 - Fix(ai): 快捷提示词芯片点击写入输入框以便编辑，长按仍可立即发送 (#969)
+- Fix(ai): AI 设置中“添加提示词”按钮改为占满整行，与上下设置项对齐
+- Fix(ai): 修复全新安装时 AI 设置页灰屏、供应商增删改无法保存的问题（恢复 AiProvider 生成式 JSON 序列化并保留宽松解析）
+- Chore(android): 目标 SDK 升级到 Android 16（API 36），并升级到 Google Play Billing Library 8，满足 Google Play 上架要求
+- Feat(developer): 开发者选项可预览实验性控件、容器和弹层。仅供预览，不会替换应用界面
 
 ## 1.14.0
 - Fix(translate): Remove legacy Microsoft reverse-engineered translation service and migrate saved full-text translation preference to Microsoft Azure API

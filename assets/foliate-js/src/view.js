@@ -113,6 +113,7 @@ export class View extends HTMLElement {
       await import('./paginator.js')
       this.renderer = document.createElement('foliate-paginator')
     }
+    this.#translator.renderer = this.renderer
     this.renderer.setAttribute('exportparts', 'head,foot,filter')
     this.renderer.addEventListener('load', e => this.#onLoad(e.detail))
     this.renderer.addEventListener('relocate', e => this.#onRelocate(e.detail))
@@ -212,12 +213,12 @@ export class View extends HTMLElement {
     this.#handleImage(doc)
     
     // Start translation observation for this document
-        this.#translator.observeDocument(doc, element => {
-            const range = doc.createRange()
-            range.selectNodeContents(element)
-            range.collapse(true)
-            return this.getCFI(index, range)
-        })
+    this.#translator.observeDocument(doc, element => {
+      const range = doc.createRange()
+      range.selectNodeContents(element)
+      range.collapse(true)
+      return this.getCFI(index, range)
+    })
     
     this.#emit('load', { doc, index })
   }
@@ -301,17 +302,40 @@ export class View extends HTMLElement {
   }
 
   #handleClick(doc) {
+    // CEF/Chromium collapses an existing selection during pointerdown, before
+    // `click`. The Range check below then misses and click-view would page-turn
+    // / toggle chrome on the dismiss click. Latch at pointerdown (capture) —
+    // same intent as mobile's "if still Range, don't emit click-view".
+    let hadSelectionOnPointerDown = false
+    doc.addEventListener('pointerdown', e => {
+      if (typeof e.button === 'number' && e.button !== 0) return
+      const sel = doc.getSelection()
+      hadSelectionOnPointerDown = !!(sel && sel.type === 'Range')
+    }, true)
+
     doc.addEventListener('click', e => {
-      if (this.#translator.getTranslationMode() === TranslationMode.INTERLINEAR &&
-          e.target.closest?.('[data-vocabulary-word]')) return
+      // Desktop: ignore right/middle click so they do not trigger page-turn zones.
+      if (typeof e.button === 'number' && e.button !== 0) return
+
       if (window.isFootNoteOpen() && !e.currentTarget.__isFootNote) {
         window.closeFootNote()
+        return
+      }
+
+      // Dismiss-selection click: clear any leftover Range and do not emit click-view.
+      if (hadSelectionOnPointerDown) {
+        hadSelectionOnPointerDown = false
+        try {
+          const sel = doc.getSelection()
+          if (sel && sel.type === 'Range') sel.removeAllRanges()
+        } catch (_) {}
         return
       }
 
       if (doc.getSelection().type === "Range")
         return
 
+      const word = this.#translator.vocabularyWordAt(e)
       const position = doc.position
       const scale = doc.scale
       let { clientX, clientY } = e
@@ -325,7 +349,7 @@ export class View extends HTMLElement {
         if (position === 'right' && docWidth * 2.2 < window.innerWidth) {
           clientX += window.innerWidth * 0.5
         }
-        this.#emit('click-view', { x: clientX, y: clientY })
+        this.#emit('click-view', { x: clientX, y: clientY, word })
         return
       }
       
@@ -336,9 +360,10 @@ export class View extends HTMLElement {
         clientY += rect.top
       }
 
-      this.#emit('click-view', { x: clientX, y: clientY })
+      this.#emit('click-view', { x: clientX, y: clientY, word })
     })
     this.renderer.addEventListener('click', e => {
+      if (typeof e.button === 'number' && e.button !== 0) return
       const { clientX, clientY } = e
       while (clientX > window.innerWidth) {
         clientX -= window.innerWidth

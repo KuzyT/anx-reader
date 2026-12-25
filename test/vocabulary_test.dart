@@ -9,21 +9,42 @@ import 'package:anx_reader/service/vocabulary/anki_export.dart';
 import 'package:csv/csv.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/models/book.dart';
 import 'package:anx_reader/widgets/reading_page/vocabulary_word_dialog.dart';
 import 'package:flutter/material.dart';
 
+class _TestPaths extends PathProviderPlatform {
+  _TestPaths(this.path);
+  final String path;
+
+  @override
+  Future<String> getApplicationDocumentsPath() async => path;
+
+  @override
+  Future<String> getApplicationSupportPath() async => path;
+}
+
+void _useStorage(String path) {
+  PathProviderPlatform.instance = _TestPaths(path);
+  invalidateDocumentsPathCache();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
   test('new database includes independent vocabulary tables', () async {
     final dir = await Directory.systemTemp.createTemp('anx-vocabulary-test-');
     documentPath = dir.path;
+    _useStorage(dir.path);
     await Directory('${dir.path}/file').create();
     await Directory('${dir.path}/cover').create();
-    SharedPreferences.setMockInitialValues({'customStoragePath': dir.path});
+    SharedPreferences.setMockInitialValues({});
     await Prefs().initPrefs();
     try {
       final db = await DBHelper().database;
@@ -109,7 +130,7 @@ void main() {
           .create(recursive: true);
       await File('${dir.path}/databases/app_database.db')
           .copy('${backupDir.path}/app_database.db');
-      Prefs().customStoragePath = '${dir.path}/backup';
+      _useStorage('${dir.path}/backup');
       expect(
           (await vocabularyDao.cards(query: 'Olá', bookId: 1))
               .single
@@ -137,9 +158,10 @@ void main() {
     await tester.runAsync(() async {
       dir = await Directory.systemTemp.createTemp('anx-word-menu-test-');
       documentPath = dir.path;
+      _useStorage(dir.path);
       await Directory('${dir.path}/file').create();
       await Directory('${dir.path}/cover').create();
-      SharedPreferences.setMockInitialValues({'customStoragePath': dir.path});
+      SharedPreferences.setMockInitialValues({});
       await Prefs().initPrefs();
       await L10n.delegate.load(const Locale('en'));
     });

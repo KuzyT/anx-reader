@@ -7,8 +7,25 @@ import 'package:anx_reader/enums/translation_mode.dart';
 import 'package:anx_reader/utils/get_path/get_base_path.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as path;
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _TestPaths extends PathProviderPlatform {
+  _TestPaths(this.path);
+  final String path;
+
+  @override
+  Future<String> getApplicationDocumentsPath() async => path;
+
+  @override
+  Future<String> getApplicationSupportPath() async => path;
+}
+
+void _useStorage(String path) {
+  PathProviderPlatform.instance = _TestPaths(path);
+  invalidateDocumentsPathCache();
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -16,16 +33,17 @@ void main() {
   setUp(() async {
     storage = await Directory.systemTemp.createTemp('anx-refresh-test-');
     documentPath = storage.path;
+    _useStorage(storage.path);
     await Directory(path.join(storage.path, 'file')).create();
     await Directory(path.join(storage.path, 'cover')).create();
     SharedPreferences.setMockInitialValues({
-      'customStoragePath': storage.path,
       'fullTextTranslateRpm': 12,
       'aiBatchSize': 17,
       'bookTranslationModes': '{"1":"interlinear"}',
     });
     await Prefs().initPrefs();
     sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
   });
   tearDown(() async {
     await DBHelper.close();
@@ -38,6 +56,21 @@ void main() {
     final db = await DBHelper().database;
     expect(await db.query('tb_translation_cache'), isEmpty);
     expect((await db.query('tb_groups')).single['id'], 0);
+  });
+
+  test('reads and clears more texts than one SQLite statement allows',
+      () async {
+    final texts = {for (var i = 0; i < 1201; i++) 'word$i': 'слово$i'};
+    await translationCacheDao.insertTranslations(1, 'word_wise', texts);
+    expect(
+        await translationCacheDao.getTranslations(
+            1, 'word_wise', texts.keys.toList()),
+        texts);
+    expect(
+        await translationCacheDao.clearSpecific(1,
+            level: 'word_wise', originals: texts.keys.skip(1).toList()),
+        1200);
+    expect(await translationCacheDao.countForBook(1), 1);
   });
 
   for (final version in [7, 8]) {

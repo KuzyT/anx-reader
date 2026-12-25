@@ -52,12 +52,14 @@ export class Translator {
   #aiBatchSize = 30
   #aiWorkers = 1
   observedElements = new Set()
+  renderer = null // paginator that shows the observed documents
   #translatedElements = new WeakMap()
   #checkingElements = new WeakMap()
   #inFlightElements = new WeakMap()
   #wordLevels = {}
   #pendingLevelDisplay = new WeakSet()
   #mappingSource = false
+  #pointer = null
   #observer = null
   #pendingQueue = new Map() // element -> text
   #batchTimer = null
@@ -204,11 +206,7 @@ export class Translator {
       this.#pendingQueue.clear()
       
       // Remove visual translation elements and restore original text
-      this.observedElements.forEach(element => {
-        const translationElements = element.querySelectorAll('.translated-text')
-        translationElements.forEach(trans => trans.remove())
-        this.#restoreOriginalText(element)
-      })
+      this.#removeOverlays()
       
       // Reset translated tracking (but keep observedElements & observer intact)
       this.#translatedElements = new WeakMap()
@@ -383,6 +381,7 @@ export class Translator {
   }
 
   updateWordLevels(levels) {
+    if (this.renderer?.turning) return this.#pageSettled().then(() => this.updateWordLevels(levels))
     Object.assign(this.#wordLevels, levels)
     if (this.#translationMode !== TranslationMode.INTERLINEAR) return
     this.observedElements.forEach(element => {
@@ -415,25 +414,70 @@ export class Translator {
     prefix.selectNodeContents(root)
     prefix.setEnd(node, offset)
     const copy = prefix.cloneContents()
-    copy.querySelectorAll('rt').forEach(rt => rt.remove())
+    copy.querySelectorAll('rt, .translated-text').forEach(node => node.remove())
     return copy.textContent.length
   }
 
-  #pointAt(root, offset) {
-    const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT,
-      node => node.parentElement?.closest('rt') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
+  #pointAt(root, offset, isStart = false) {
+    const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT, node => {
+      const overlay = this.#wrapperForNode(node)
+      return node.parentElement?.closest('rt') || (overlay && overlay !== root)
+        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+    })
     let node, last
     while ((node = walker.nextNode())) {
       last = node
-      if (offset <= node.textContent.length) return { node, offset }
+      const { length } = node.textContent
+      if (isStart ? offset < length : offset <= length) return { node, offset }
       offset -= node.textContent.length
     }
     return last ? { node: last, offset: last.textContent.length } : { node: root, offset: 0 }
   }
 
+  #removeOverlays() {
+    this.#keepAnchor(() => this.observedElements.forEach(element => {
+      element.querySelectorAll('.translated-text').forEach(node => node.remove())
+      this.#restoreOriginalText(element)
+    }))
+  }
+
+  // Redrawing an overlay replaces the nodes the reading position points into.
+  // Remember it as a source offset and move it into the redrawn text.
+  #keepAnchor(callback) {
+    const anchor = this.renderer?.anchor
+    if (!anchor?.startContainer) return callback()
+    const save = (node, offset) => {
+      let element = node
+      while (element && !this.observedElements.has(element)) element = element.parentElement
+      return element ? { element, offset: this.#offsetWithin(this.#wrapperForNode(node) ?? element, node, offset) } : null
+    }
+    const start = save(anchor.startContainer, anchor.startOffset)
+    const end = save(anchor.endContainer, anchor.endOffset)
+    callback()
+    const restore = ({ element, offset }, isStart) => {
+      const overlay = element.hasAttribute('data-original-visibility') && element.querySelector('.translated-text')
+      return this.#pointAt(overlay || element, offset, isStart)
+    }
+    const first = start && restore(start, true), last = end && restore(end)
+    if (first) anchor.setStart(first.node, first.offset)
+    if (last) anchor.setEnd(last.node, last.offset)
+  }
+
+  // Overlay changes reflow the page, so they wait until a page turn is over.
+  async #pageSettled() {
+    const deadline = performance.now() + 2000
+    while (this.renderer?.turning && performance.now() < deadline)
+      await new Promise(resolve => setTimeout(resolve, 50))
+  }
+
   // CFI offsets belong to the source DOM, never to disposable ruby overlays.
   #withSourceDocument(doc, callback) {
     if (this.#mappingSource) return callback()
+    const map = () => this.#mapSourceDocument(doc, callback)
+    return this.renderer?.withTransientChange ? this.renderer.withTransientChange(map) : map()
+  }
+
+  #mapSourceDocument(doc, callback) {
     const selection = doc.getSelection()
     const selected = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null
     const endpoints = selected && { start: selected.startContainer, startOffset: selected.startOffset,
@@ -486,7 +530,7 @@ export class Translator {
   }
 
   transformSourceDocument(doc, callback) {
-    const changed = this.#withSourceDocument(doc, () => {
+    const changed = this.#mapSourceDocument(doc, () => {
       const before = doc.body.textContent
       callback()
       return before !== doc.body.textContent
@@ -540,32 +584,39 @@ export class Translator {
         if (data?.translatedText && this.#translationMode === TranslationMode.INTERLINEAR) this.#applyTranslation(element, data.translatedText)
       }
     })
-    let pointer = null
     doc.addEventListener('pointerdown', event => {
-      pointer = { x: event.clientX, y: event.clientY, time: Date.now() }
+      this.#pointer = { x: event.clientX, y: event.clientY, time: Date.now() }
     }, true)
-    const open = event => {
-      if (this.#translationMode !== TranslationMode.INTERLINEAR || event.defaultPrevented) return
-      const word = event.target.closest?.('[data-vocabulary-word]')
-      if (!word || word.closest('a[href]') || !doc.getSelection()?.isCollapsed) return
-      if (event.type === 'click' && event.detail && pointer &&
-          (Date.now() - pointer.time > 500 || Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > 10)) return
-      if (event.type === 'keydown' && !['Enter', ' '].includes(event.key)) return
-      const element = word.closest('.translated-text')?.parentElement
-      const data = this.#translatedElements.get(element)
-      if (!data) return
+    doc.addEventListener('keydown', event => {
+      if (!['Enter', ' '].includes(event.key)) return
+      const word = this.vocabularyWordAt(event)
+      if (!word) return
       event.preventDefault()
       event.stopPropagation()
-      window.flutter_inappwebview?.callHandler('onVocabularyWordTap', {
-        word: word.dataset.vocabularyWord,
-        translation: word.dataset.vocabularyTranslation,
-        contextText: data.originalText,
-        cfi: element.dataset.vocabularyCfi || '',
-      }).catch(error => console.warn('Vocabulary menu failed:', error))
-    }
-    // Annotation capture handlers get first refusal before vocabulary opens.
-    doc.addEventListener('click', open)
-    doc.addEventListener('keydown', open, true)
+      window.flutter_inappwebview?.callHandler('onVocabularyWordTap', word)
+        .catch(error => console.warn('Vocabulary menu failed:', error))
+    }, true)
+  }
+
+  // A click counts only on the hint above a word (its translation or brace).
+  // Clicks on the original text belong to the page: turn it or show the menu.
+  vocabularyWordAt(event) {
+    if (this.#translationMode !== TranslationMode.INTERLINEAR || event.defaultPrevented) return null
+    const word = event.target.closest?.('[data-vocabulary-word]')
+    if (!word || word.closest('a[href]') || !word.ownerDocument.getSelection()?.isCollapsed) return null
+    if (event.type === 'click' && (!event.target.closest('ruby.anx-wordwise') ||
+        event.target.closest('ruby.anx-wordwise > span'))) return null
+    const pointer = this.#pointer
+    if (event.type === 'click' && event.detail && pointer &&
+        (Date.now() - pointer.time > 500 || Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > 10)) return null
+    const element = word.closest('.translated-text')?.parentElement
+    const data = this.#translatedElements.get(element)
+    return data ? {
+      word: word.dataset.vocabularyWord,
+      translation: word.dataset.vocabularyTranslation,
+      contextText: data.originalText,
+      cfi: element.dataset.vocabularyCfi || '',
+    } : null
   }
 
   observeDocument(doc, cfiForElement) {
@@ -575,6 +626,12 @@ export class Translator {
       return
     }
         
+    // Forget closed chapters: every page turn walks this set.
+    for (const element of this.observedElements) {
+      if (element.ownerDocument.defaultView) continue
+      this.#observer.unobserve(element)
+      this.observedElements.delete(element)
+    }
     this.#listenForVocabulary(doc)
     const textElements = this.#walkTextNodes(doc.body || doc.documentElement)
     // console.log(`Found ${textElements.length} text elements to observe`)
@@ -604,13 +661,7 @@ export class Translator {
     this.#pendingQueue.clear()
     
     // Remove all translation elements and restore original content
-    this.observedElements.forEach(element => {
-      const translationElements = element.querySelectorAll('.translated-text')
-      translationElements.forEach(trans => trans.remove())
-      
-      // Restore original text if hidden
-      this.#restoreOriginalText(element)
-    })
+    this.#removeOverlays()
     
     // Clear observer
     this.#observer.disconnect()
@@ -631,11 +682,7 @@ export class Translator {
     this.#pendingQueue.clear()
 
     // Remove stale translation overlays so cleared cache is reflected immediately.
-    this.observedElements.forEach(element => {
-      const translationElements = element.querySelectorAll('.translated-text')
-      translationElements.forEach(trans => trans.remove())
-      this.#restoreOriginalText(element)
-    })
+    this.#removeOverlays()
 
     this.#translatedElements = new WeakMap()
     this.#retryAttempts = new WeakMap()
@@ -769,6 +816,10 @@ export class Translator {
 
   async #checkAndQueueElement(element) {
     const generation = this.#generationId
+    if (this.renderer?.turning) {
+      await this.#pageSettled()
+      if (this.#generationId !== generation) return
+    }
     if (this.#inFlightElements.get(element) === generation) return
     if (this.#translationMode === TranslationMode.OFF) return
     if (this.#translatedElements.has(element) && this.#translatedElements.get(element).complete !== false) return
@@ -789,6 +840,10 @@ export class Translator {
     try {
       const cacheResultJson = await window.flutter_inappwebview.callHandler('checkTranslationCache', JSON.stringify([text]), this.#translationLevel)
       if (this.#generationId !== generation || this.#translationMode === TranslationMode.OFF) return
+      if (this.renderer?.turning) {
+        await this.#pageSettled()
+        if (this.#generationId !== generation || this.#translationMode === TranslationMode.OFF) return
+      }
       const cacheResult = JSON.parse(cacheResultJson || '{}')
 
       if (cacheResult && Object.prototype.hasOwnProperty.call(cacheResult, text)) {
@@ -975,6 +1030,7 @@ export class Translator {
         
         try {
           const chunkTranslations = await translateBatch(chunkTexts, this.#translationLevel, pageInfo)
+          if (this.renderer?.turning) await this.#pageSettled()
           if (this.#generationId !== currentGen) return
           
           for (let i = 0; i < chunkElements.length; i++) {
@@ -1045,6 +1101,10 @@ export class Translator {
   }
 
   #applyTranslation(element, translatedData) {
+    this.#keepAnchor(() => this.#redrawTranslation(element, translatedData))
+  }
+
+  #redrawTranslation(element, translatedData) {
     // Remove existing translation if any
     Array.from(element.children).filter(node => node.classList.contains('translated-text'))
       .forEach(node => node.remove())
@@ -1427,7 +1487,7 @@ export class Translator {
 
   #updateTranslationDisplay() {
     // console.log('Updating translation display for mode:', this.#translationMode, 'Elements:', this.observedElements.size)
-    this.observedElements.forEach(element => {
+    this.#keepAnchor(() => this.observedElements.forEach(element => {
       const translationWrapper = element.querySelector('.translated-text')
       if (translationWrapper) {
         // console.log('Updating display for element with translation:', element)
@@ -1435,7 +1495,7 @@ export class Translator {
       } else {
         // console.log('No translation wrapper found for element:', element)
       }
-    })
+    }))
   }
 
   destroy() {

@@ -136,7 +136,10 @@ abstract class TranslateServiceProvider {
         throw Exception(
             'Translation returned no valid result: ${lastResult ?? 'No result'}');
       } catch (e) {
-        if (e.toString().contains('429')) rethrow;
+        if (e.toString().contains('429') ||
+            e.toString().contains('Cancelled by user')) {
+          rethrow;
+        }
         if (attempt < maxRetries) {
           AnxLog.warning(
               'Translation attempt ${attempt + 1} failed with exception: $e. Retrying...');

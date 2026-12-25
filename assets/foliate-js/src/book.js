@@ -2,6 +2,7 @@ console.log('book.js')
 console.log('AnxUA', navigator.userAgent)
 
 import './view.js'
+import { buildTOCWithProgress } from './progress.js'
 import { FootnoteHandler } from './footnotes.js'
 import { Overlayer } from './overlayer.js'
 import { collapse, compare, fromRange, toRange } from './epubcfi.js'
@@ -140,11 +141,138 @@ const buildRangeContextText = (range) => {
   return contextText;
 };
 
-const handleSelection = (view, doc, index) => {
+const isWordChar = (ch) => !!ch && /[A-Za-z0-9\u00C0-\u024F\u3400-\u9FFF\uF900-\uFAFF]/.test(ch);
+
+
+/** CJK Unified Ideographs + compatibility ideographs (Chinese-focused). */
+const CJK_CHAR_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/;
+const CJK_ONLY_RE = /^[\u3400-\u9FFF\uF900-\uFAFF]+$/;
+
+/**
+ * Android WebView long-press often selects a single CJK character.
+ * Expand that selection to the surrounding Chinese word via Intl.Segmenter.
+ * No-op when Segmenter is unavailable, selection is not a short CJK run,
+ * or the range crosses nodes. Does not touch Latin / multi-word selections.
+ */
+const expandCjkWordRange = (range, locale = 'zh') => {
+  if (!range || typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') {
+    return range;
+  }
+
+  const selected = range.toString();
+  const trimmed = selected.trim();
+  if (!trimmed || !CJK_ONLY_RE.test(trimmed)) return range;
+
+  // Single CJK char, or a very short CJK run that is clearly the WebView default.
+  const codePoints = [...trimmed];
+  if (codePoints.length === 0 || codePoints.length > 2) return range;
+
+  if (range.startContainer !== range.endContainer) return range;
+  if (range.startContainer.nodeType !== Node.TEXT_NODE) return range;
+
+  const node = range.startContainer;
+  const fullText = node.textContent || '';
+  if (!fullText) return range;
+
+  let segmenter;
+  try {
+    segmenter = new Intl.Segmenter(locale || 'zh', { granularity: 'word' });
+  } catch (_) {
+    try {
+      segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+    } catch (_) {
+      return range;
+    }
+  }
+
+  const selStart = range.startOffset;
+  const selEnd = range.endOffset;
+
+  for (const { segment, index, isWordLike } of segmenter.segment(fullText)) {
+    const segEnd = index + segment.length;
+    if (selStart < index || selEnd > segEnd) continue;
+    // Only expand into word-like CJK segments; skip punctuation / spaces.
+    if (!isWordLike || !CJK_CHAR_RE.test(segment)) return range;
+    if (index === selStart && segEnd === selEnd) return range;
+    try {
+      const expanded = range.cloneRange();
+      expanded.setStart(node, index);
+      expanded.setEnd(node, segEnd);
+      return expanded;
+    } catch (_) {
+      return range;
+    }
+  }
+  return range;
+};
+
+const expandAndroidCjkSelection = (doc) => {
   const selection = doc.getSelection();
   const range = getSelectionRange(selection);
+  if (!range) return;
+  const locale =
+    doc.documentElement?.lang
+    || doc.body?.lang
+    || 'zh';
+  const expanded = expandCjkWordRange(range, locale);
+  if (
+    expanded.startContainer === range.startContainer
+    && expanded.startOffset === range.startOffset
+    && expanded.endContainer === range.endContainer
+    && expanded.endOffset === range.endOffset
+  ) {
+    return;
+  }
+  try {
+    selection.removeAllRanges();
+    selection.addRange(expanded);
+  } catch (_) {}
+};
+
+
+/** CEF OSR hit-testing can place carets one glyph inside word edges. */
+const expandRangeForCefHitTest = (range) => {
+  const r = range.cloneRange();
+  try {
+    if (r.startContainer.nodeType === Node.TEXT_NODE && r.startOffset > 0) {
+      const text = r.startContainer.textContent || '';
+      const prev = text[r.startOffset - 1];
+      const curr = text[r.startOffset] ?? '';
+      if (isWordChar(prev) && isWordChar(curr)) {
+        r.setStart(r.startContainer, r.startOffset - 1);
+      }
+    }
+    if (r.endContainer.nodeType === Node.TEXT_NODE) {
+      const text = r.endContainer.textContent || '';
+      if (r.endOffset < text.length && r.endOffset > 0) {
+        const last = text[r.endOffset - 1];
+        const next = text[r.endOffset];
+        if (isWordChar(last) && isWordChar(next)) {
+          r.setEnd(r.endContainer, r.endOffset + 1);
+        }
+      }
+    }
+  } catch (_) {}
+  return r;
+};
+
+const handleSelection = (view, doc, index) => {
+  const selection = doc.getSelection();
+  let range = getSelectionRange(selection);
 
   if (!range) return;
+
+  // Linux CEF: nudge endpoints that landed one char inside a word.
+  const isLinuxDesktop = typeof navigator !== 'undefined'
+    && /Linux/i.test(navigator.platform || '')
+    && !/Android/i.test(navigator.userAgent || '');
+  if (isLinuxDesktop) {
+    range = expandRangeForCefHitTest(range);
+    try {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } catch (_) {}
+  }
 
   const position = getPosition(range);
   const source = view.translator.withSourceRange(range, original => ({
@@ -152,7 +280,8 @@ const handleSelection = (view, doc, index) => {
     text: original.toString(),
     contextText: buildRangeContextText(original),
   }));
-  const { cfi, text, contextText } = source;
+  const { cfi, contextText } = source;
+  const text = source.text || selection.toString();
   const lang = 'en-US';
   const visibleRange = getSelectionRange(doc.getSelection()) ?? range;
 
@@ -173,10 +302,14 @@ const AUTO_PAGE_POST_NEXT_RECHECK_INTERVAL_MS = 120;
 const AUTO_PAGE_POST_NEXT_RECHECK_MAX_ATTEMPTS = 12;
 const AUTO_PAGE_POST_NEXT_RECHECK_INITIAL_DELAY_MS = 80;
 
+const AUTO_PAGE_TURN_SETTLE_MS = 250;
+
 const getAutoPageState = (view) => {
   if (!view.__anxAutoPageState) {
     view.__anxAutoPageState = {
       sessionId: 0,
+      selectionDocument: null,
+      scrollAnchor: null,
       currentPageKey: null,
       triggeredPages: new Set(),
       pendingFromPageKey: null,
@@ -184,6 +317,10 @@ const getAutoPageState = (view) => {
       postNextRecheckTimer: null,
       postNextRecheckAttempts: 0,
       awaitingPageAdvanceFromKey: null,
+      isTurningPage: false,
+      turnSettleTimer: null,
+      scrollLockContainer: null,
+      scrollLockHandler: null,
     };
   }
   return view.__anxAutoPageState;
@@ -201,28 +338,54 @@ const clearAutoPagePostNextRecheck = (state) => {
   state.postNextRecheckTimer = null;
 };
 
+const clearAutoPageTurnSettle = (state) => {
+  if (!state.turnSettleTimer) return;
+  clearTimeout(state.turnSettleTimer);
+  state.turnSettleTimer = null;
+};
+
+const detachSelectionScrollLock = (state) => {
+  if (state.scrollLockContainer && state.scrollLockHandler) {
+    state.scrollLockContainer.removeEventListener('scroll', state.scrollLockHandler);
+  }
+  state.scrollLockContainer = null;
+  state.scrollLockHandler = null;
+};
+
 const resetAutoPageSessionState = (state) => {
   state.currentPageKey = null;
   state.triggeredPages.clear();
   state.pendingFromPageKey = null;
   state.postNextRecheckAttempts = 0;
   state.awaitingPageAdvanceFromKey = null;
+  state.isTurningPage = false;
 };
 
-const startAutoPageSession = (view) => {
+const startAutoPageSession = (view, doc, anchor) => {
   const state = getAutoPageState(view);
   clearAutoPageTimer(state);
   clearAutoPagePostNextRecheck(state);
+  clearAutoPageTurnSettle(state);
+  detachSelectionScrollLock(state);
   state.sessionId += 1;
   resetAutoPageSessionState(state);
+  state.selectionDocument = doc;
+  state.scrollAnchor = anchor;
   return state;
 };
 
-const stopAutoPageSession = (view) => {
+const stopAutoPageSession = (view, doc) => {
   const state = getAutoPageState(view);
+  if (state.selectionDocument !== doc) return;
   clearAutoPageTimer(state);
   clearAutoPagePostNextRecheck(state);
+  clearAutoPageTurnSettle(state);
+  detachSelectionScrollLock(state);
+  // Also invalidate an already-started, asynchronous next() from this selection.
+  state.sessionId += 1;
   resetAutoPageSessionState(state);
+  state.selectionDocument = null;
+  state.scrollAnchor = null;
 };
 
 const getAutoPageLocationKey = (lastLocation, index) => {
@@ -252,9 +415,23 @@ const setSelectionHandler = (view, doc, index) => {
     if (!hasActiveSelection) return;
     hasActiveSelection = false;
     lastPointerUpRange = null;
-    doc.__anxSelectionClearedAt = Date.now();
-    doc.__anxSuppressClick = true;
-    stopAutoPageSession(view);
+    // Programmatic clearSelection (menu onClose) must not suppress clicks.
+    if (window.__anxProgrammaticClear) {
+      doc.__anxSelectionClearedAt = 0;
+      doc.__anxSuppressClick = false;
+    } else {
+      // User dismiss click: suppress only for the remainder of this event turn
+      // (so the same click does not page-turn). Clear on the next macrotask —
+      // otherwise if click-view never ran (handler bailed while selection was
+      // still a Range), the *next* center click is wrongly eaten.
+      doc.__anxSelectionClearedAt = Date.now();
+      doc.__anxSuppressClick = true;
+      setTimeout(() => {
+        doc.__anxSuppressClick = false;
+        doc.__anxSelectionClearedAt = 0;
+      }, 0);
+    }
+    stopAutoPageSession(view, doc);
     callFlutter('onSelectionCleared');
   };
 
@@ -390,6 +567,18 @@ const setSelectionHandler = (view, doc, index) => {
         handleSelection(view, doc, index);
       }, 600);
     });
+  } else if (!/Android/i.test(navigator.userAgent)) {
+    // Desktop Linux (CEF/Chromium) and other non-Android desktops.
+    // navigator.platform is like "Linux x86_64", so the Win/Mac branches miss it and
+    // it used to fall into the Android path — which only listens for contextmenu /
+    // pointercancel and never fires handleSelection on mouse drag pointerup.
+    doc.addEventListener('contextmenu', e => {
+      e.preventDefault();
+    });
+    doc.addEventListener('pointerup', () => {
+      if (shouldSkipPointerUp()) return;
+      handleSelection(view, doc, index);
+    });
   } else { // Android
     let hasNativeSelectionStarted = false;
     let longPressSettleTimer;
@@ -425,6 +614,9 @@ const setSelectionHandler = (view, doc, index) => {
         longPressSettleTimer = setTimeout(() => {
           const current = getSelectionRange(doc.getSelection());
           if (!pressed || !current || !rangesEqual(pressed, current)) return;
+          // Expand single-CJK long-press to a word once before the menu.
+          // Do not re-expand on later selectionchange / handle drags.
+          expandAndroidCjkSelection(doc);
           if (shouldSkipPointerUp()) return;
           handleSelection(view, doc, index);
         }, 600);
@@ -444,29 +636,97 @@ const setSelectionHandler = (view, doc, index) => {
     // go to the next page when selecting to the end of a page
     // this makes it possible to select across pages
 
+    const getPaginatorContainer = () =>
+      view.shadowRoot
+        ?.querySelector('foliate-paginator')
+        ?.shadowRoot
+        ?.querySelector('#container') ?? null;
+
+    const attachSelectionScrollLock = (container) => {
+      const state = getAutoPageState(view);
+      if (state.selectionDocument !== doc) return;
+      if (state.scrollLockContainer === container && state.scrollLockHandler) {
+        return;
+      }
+      detachSelectionScrollLock(state);
+
+      const preventScroll = () => {
+        if (state.selectionDocument !== doc ||
+            view.renderer?.getAttribute('flow') !== 'paginated') {
+          stopAutoPageSession(view, doc);
+          return;
+        }
+        if (state.isTurningPage || state.awaitingPageAdvanceFromKey) return;
+        const activeRange = getSelectionRange(doc.getSelection());
+        if (!activeRange) {
+          stopAutoPageSession(view, doc);
+          return;
+        }
+        const pageRange = view.lastLocation?.range;
+        if (!pageRange || state.scrollAnchor == null) return;
+        // Never compare a selection with a page belonging to a different frame.
+        if (pageRange.endContainer.ownerDocument !== doc) {
+          stopAutoPageSession(view, doc);
+          return;
+        }
+
+        let compareEnd;
+        try {
+          compareEnd = activeRange.compareBoundaryPoints(Range.END_TO_END, pageRange);
+        } catch {
+          return;
+        }
+        if (compareEnd < 0 && Math.abs(container.scrollLeft - state.scrollAnchor) > 1) {
+          container.scrollLeft = state.scrollAnchor;
+        }
+      };
+
+      container.addEventListener('scroll', preventScroll, { passive: true });
+      state.scrollLockContainer = container;
+      state.scrollLockHandler = preventScroll;
+    };
+
     doc.addEventListener('selectstart', () => {
-      const container = view.shadowRoot.querySelector('foliate-paginator').shadowRoot.querySelector("#container");
+      if (view.renderer?.getAttribute('flow') !== 'paginated') return;
+      const container = getPaginatorContainer();
       if (!container) return;
-      globalThis.originalScrollLeft = container.scrollLeft;
-      startAutoPageSession(view);
+      startAutoPageSession(view, doc, container.scrollLeft);
+      attachSelectionScrollLock(container);
     });
 
+    doc.addEventListener('pointerup', () => {
+      const state = getAutoPageState(view);
+      if (state.selectionDocument === doc) detachSelectionScrollLock(state);
+    });
+
+    doc.addEventListener('pointercancel', () => {
+      // On Android the native handles can cancel the web pointer while the
+      // selection continues. Only end the session when no selection remains.
+      if (!getSelectionRange(doc.getSelection())) stopAutoPageSession(view, doc);
+    });
+    doc.defaultView?.addEventListener('pagehide', () => stopAutoPageSession(view, doc));
 
     doc.addEventListener('selectionchange', () => {
-      if (view.renderer.getAttribute('flow') !== 'paginated') return
-      const { lastLocation } = view
-      if (!lastLocation) return
+      const selRange = getSelectionRange(doc.getSelection());
+      if (view.renderer?.getAttribute('flow') !== 'paginated' || !selRange) {
+        stopAutoPageSession(view, doc);
+        return;
+      }
+      const { lastLocation } = view;
+      if (!lastLocation?.range) return;
+      if (lastLocation.range.endContainer.ownerDocument !== doc) {
+        stopAutoPageSession(view, doc);
+        return;
+      }
 
-      const selRange = getSelectionRange(doc.getSelection())
-      if (!selRange) return
-      if (!lastLocation.range) return;
-
-      const container = view.shadowRoot.querySelector('foliate-paginator').shadowRoot.querySelector("#container");
-      if (!container) return;
-
+      const container = getPaginatorContainer();
+      if (!container) {
+        stopAutoPageSession(view, doc);
+        return;
+      }
       const state = getAutoPageState(view);
-      if (state.sessionId === 0) {
-        startAutoPageSession(view);
+      if (state.selectionDocument !== doc) {
+        startAutoPageSession(view, doc, container.scrollLeft);
       }
 
       const pageKey = getAutoPageLocationKey(lastLocation, index);
@@ -480,6 +740,9 @@ const setSelectionHandler = (view, doc, index) => {
           clearAutoPagePostNextRecheck(state);
         }
         state.currentPageKey = pageKey;
+        if (!state.isTurningPage) {
+          state.scrollAnchor = container.scrollLeft;
+        }
       }
 
       if (state.pendingFromPageKey && state.pendingFromPageKey !== pageKey) {
@@ -504,6 +767,7 @@ const setSelectionHandler = (view, doc, index) => {
       }
 
       if (reachedCurrentPageBottom) {
+        if (state.isTurningPage && !state.turnSettleTimer) return;
         if (state.pendingFromPageKey === pageKey) {
           if (state.pendingTimer) return;
           state.pendingFromPageKey = null;
@@ -516,62 +780,78 @@ const setSelectionHandler = (view, doc, index) => {
         state.postNextRecheckAttempts = 0;
         clearAutoPageTimer(state);
         const scheduledSessionId = state.sessionId;
+        const stillSelecting = () =>
+          scheduledSessionId === state.sessionId &&
+          state.selectionDocument === doc &&
+          view.renderer?.getAttribute('flow') === 'paginated';
         state.pendingTimer = setTimeout(async () => {
+          if (!stillSelecting()) return;
           state.pendingTimer = null;
-          if (scheduledSessionId !== state.sessionId) return;
-          state.triggeredPages.add(pageKey);
+          if (getAutoPageLocationKey(view.lastLocation, index) !== pageKey
+              || !getSelectionRange(doc.getSelection())) {
+            if (state.pendingFromPageKey === pageKey) state.pendingFromPageKey = null;
+            return;
+          }
+          state.isTurningPage = true;
+          clearAutoPageTurnSettle(state);
+          const wasLocked = Boolean(state.scrollLockHandler);
+          detachSelectionScrollLock(state);
+          let advanced;
           try {
-            await view.next();
-            const latestContainer = view.shadowRoot.querySelector('foliate-paginator').shadowRoot.querySelector("#container");
-            if (latestContainer) {
-              globalThis.originalScrollLeft = latestContainer.scrollLeft;
+            advanced = await view.renderer?.advanceSelectionPage?.(doc);
+          } catch {
+            if (stillSelecting()) stopAutoPageSession(view, doc);
+            return;
+          }
+          if (!stillSelecting()) return;
+          if (state.pendingFromPageKey === pageKey) {
+            state.pendingFromPageKey = null;
+          }
+          if (!advanced) {
+            // A busy renderer, section edge, or stale request did not turn a
+            // page. Don't consume the page or run the post-turn settle logic.
+            state.isTurningPage = false;
+            if (wasLocked) attachSelectionScrollLock(container);
+            return;
+          }
+          state.triggeredPages.add(pageKey);
+          state.awaitingPageAdvanceFromKey = pageKey;
+          state.postNextRecheckAttempts = 0;
+          clearAutoPagePostNextRecheck(state);
+          state.turnSettleTimer = setTimeout(() => {
+            if (!stillSelecting()) return;
+            state.turnSettleTimer = null;
+            state.isTurningPage = false;
+            const settledContainer = getPaginatorContainer();
+            if (settledContainer) state.scrollAnchor = settledContainer.scrollLeft;
+          }, AUTO_PAGE_TURN_SETTLE_MS);
+          const runPostNextSelectionRecheck = () => {
+            if (!stillSelecting()) return;
+            state.postNextRecheckTimer = null;
+            if (state.awaitingPageAdvanceFromKey !== pageKey) return;
+            state.postNextRecheckAttempts += 1;
+            doc.dispatchEvent(new Event('selectionchange'));
+            if (!stillSelecting() || state.awaitingPageAdvanceFromKey !== pageKey) return;
+            if (state.postNextRecheckAttempts >= AUTO_PAGE_POST_NEXT_RECHECK_MAX_ATTEMPTS) {
+              state.awaitingPageAdvanceFromKey = null;
+              return;
             }
-          } finally {
-            if (state.pendingFromPageKey === pageKey) {
-              state.pendingFromPageKey = null;
-            }
-            state.awaitingPageAdvanceFromKey = pageKey;
-            state.postNextRecheckAttempts = 0;
-            clearAutoPagePostNextRecheck(state);
-            const runPostNextSelectionRecheck = () => {
-              state.postNextRecheckTimer = null;
-              if (scheduledSessionId !== state.sessionId) return;
-              if (state.awaitingPageAdvanceFromKey !== pageKey) return;
-              state.postNextRecheckAttempts += 1;
-              try {
-                doc.dispatchEvent(new Event('selectionchange'));
-              } catch {
-                return;
-              }
-              if (state.postNextRecheckAttempts >= AUTO_PAGE_POST_NEXT_RECHECK_MAX_ATTEMPTS) return;
-              state.postNextRecheckTimer = setTimeout(
-                runPostNextSelectionRecheck,
-                AUTO_PAGE_POST_NEXT_RECHECK_INTERVAL_MS,
-              );
-            };
             state.postNextRecheckTimer = setTimeout(
               runPostNextSelectionRecheck,
-              AUTO_PAGE_POST_NEXT_RECHECK_INITIAL_DELAY_MS,
+              AUTO_PAGE_POST_NEXT_RECHECK_INTERVAL_MS,
             );
-          }
+          };
+          state.postNextRecheckTimer = setTimeout(
+            runPostNextSelectionRecheck,
+            AUTO_PAGE_POST_NEXT_RECHECK_INITIAL_DELAY_MS,
+          );
         }, AUTO_PAGE_DELAY_MS);
         return;
       }
 
-      const preventScroll = () => {
-        const selRange = getSelectionRange(doc.getSelection());
-        if (!selRange || !view.lastLocation || !view.lastLocation.range) return;
-
-        if (view.lastLocation.range.startContainer === selRange.endContainer) {
-          container.scrollLeft = globalThis.originalScrollLeft;
-        }
-      };
-
-      container.addEventListener('scroll', preventScroll);
-
-      doc.addEventListener('pointerup', () => {
-        container.removeEventListener('scroll', preventScroll);
-      }, { once: true });
+      if (!state.isTurningPage && !state.awaitingPageAdvanceFromKey) {
+        attachSelectionScrollLock(container);
+      }
     })
 
   }
@@ -1125,6 +1405,8 @@ class Reader {
     if (importing) return
 
     this.view.addEventListener('load', this.#onLoad.bind(this))
+    this.view.renderer.addEventListener('prepare-chapter-curl', ({ detail: { doc } }) =>
+      readingFeaturesDocHandler(doc))
     this.view.addEventListener('relocate', this.#onRelocate.bind(this))
     this.view.addEventListener('click-view', this.#onClickView.bind(this))
     this.view.addEventListener('doctouchstart', this.#onTouchStart.bind(this))
@@ -1360,7 +1642,7 @@ class Reader {
     })
   }
 
-  #onClickView({ detail: { x, y } }) {
+  #onClickView({ detail: { x, y, word } }) {
     const selection = this.#doc?.getSelection?.()
     if (selection && getSelectionRange(selection)) {
       return
@@ -1368,18 +1650,20 @@ class Reader {
 
     if (this.#doc?.__anxSuppressClick) {
       this.#doc.__anxSuppressClick = false;
+      this.#doc.__anxSelectionClearedAt = 0;
       return
     }
 
-    // debounce for 200ms after selection cleared
+    // Same-turn debounce after selection cleared (setTimeout(0) clears this).
     const lastClearedAt = this.#doc?.__anxSelectionClearedAt ?? 0
-    if (lastClearedAt && Date.now() - lastClearedAt < 200) {
+    if (lastClearedAt && Date.now() - lastClearedAt < 50) {
+      this.#doc.__anxSelectionClearedAt = 0;
       return
     }
 
     const coordinatesX = x / window.innerWidth
     const coordinatesY = y / window.innerHeight
-    onClickView(coordinatesX, coordinatesY)
+    onClickView(coordinatesX, coordinatesY, word)
   }
 
   get index() {
@@ -1621,37 +1905,9 @@ class Reader {
   }
 
   get toc() {
-    const sectionFractions = this.view.getSectionFractions()
-    const currentHref = this.view.lastLocation?.tocItem?.href.split('#')[0] ?? 'Not Found'
-    let currentChapterIndex = sectionFractions.findIndex(s => s.href === currentHref)
-    if (currentChapterIndex === -1) {
-      currentChapterIndex = 0;
-    }
-    const currentSectionStart = sectionFractions[currentChapterIndex]?.fraction || 0
-    const nextSectionStart = sectionFractions[currentChapterIndex + 1]?.fraction || 1
-    const currentSectionPages = this.view.lastLocation?.chapterLocation.total || 1
-
-    const totalPages = currentSectionPages / (nextSectionStart - currentSectionStart)
-
-    const getFractionByHref = (href) => {
-      if (!href) return 0;
-      href = href.split('#')[0]
-      const section = sectionFractions.find(s => s.href === href)
-      return section ? section.fraction : 0
-    }
-
-    const buildItems = (item, level) => {
-      return item?.map(item => ({
-        label: item.label,
-        href: item.href,
-        id: item.id,
-        level,
-        startPercentage: getFractionByHref(item.href),
-        startPage: Math.ceil(getFractionByHref(item.href) * totalPages),
-        subitems: buildItems(item.subitems, level + 1)
-      })) || [];
-    }
-    return buildItems(this.view.book.toc, 1)
+    return buildTOCWithProgress(
+      this.view.book.toc, this.view.getSectionFractions(), this.view.lastLocation
+    )
   }
 }
 
@@ -1683,13 +1939,15 @@ const callFlutter = (name, data) => {
 const setStyle = (oldStyle) => {
   const turn = {
     scroll: false,
-    animated: true
+    animated: true,
+    mode: 'native',
   }
 
   switch (style.pageTurnStyle) {
     case 'slide':
-      turn.scroll = false
-      turn.animated = true
+    case 'cover':
+    case 'curl':
+      if (!reader.view.isFixedLayout) turn.mode = style.pageTurnStyle
       break
     case 'scroll':
       turn.scroll = true
@@ -1702,6 +1960,7 @@ const setStyle = (oldStyle) => {
   }
 
   reader.view.renderer.setAttribute('flow', turn.scroll ? 'scrolled' : 'paginated')
+  reader.view.renderer.setAttribute('page-turn-mode', turn.mode)
   reader.view.renderer.setAttribute('top-margin', `${style.topMargin}px`)
   reader.view.renderer.setAttribute('bottom-margin', `${style.bottomMargin}px`)
   reader.view.renderer.setAttribute('gap', `${style.sideMargin}%`)
@@ -1757,6 +2016,8 @@ const setStyle = (oldStyle) => {
 
 const refreshLayout = () => {
   const cfi = reader.view.lastLocation?.cfi
+  // only the reflowable paginator has `nextSection`
+  if (!reader.view.renderer.nextSection) return
   window.nextSection().then(() => {
     if (cfi) {
       setTimeout(() => {
@@ -1793,7 +2054,7 @@ const onRelocated = (currentInfo) => {
 
 const onAnnotationClick = (annotation) => callFlutter('onAnnotationClick', annotation)
 
-const onClickView = (x, y) => callFlutter('onClick', { x, y })
+const onClickView = (x, y, word) => callFlutter('onClick', { x, y, word })
 
 const onExternalLink = (link) => callFlutter('onExternalLink', link)
 
@@ -1879,7 +2140,22 @@ window.showContextMenu = () => {
 
 window.getSelection = () => reader.getSelection()
 
-window.clearSelection = () => reader.view.deselect()
+window.clearSelection = () => {
+  window.__anxProgrammaticClear = true
+  try { reader.view.deselect() } finally { window.__anxProgrammaticClear = false }
+}
+window.__anxResetClickSuppress = () => {
+  try {
+    const docs = [document]
+    document.querySelectorAll('iframe').forEach((f) => {
+      try { if (f.contentDocument) docs.push(f.contentDocument) } catch (_) {}
+    })
+    for (const d of docs) {
+      d.__anxSuppressClick = false
+      d.__anxSelectionClearedAt = 0
+    }
+  } catch (_) {}
+}
 
 window.addAnnotation = (annotation) => reader.addAnnotation(annotation)
 
@@ -1887,9 +2163,10 @@ window.addBookmarkHere = () => reader.handleBookmark(false)
 
 window.removeAnnotation = (cfi) => reader.removeAnnotation(cfi)
 
-window.prevSection = () => reader.view.renderer.prevSection()
+// fixed layout renderers have no chapters, so these are no-ops for them
+window.prevSection = () => reader.view.renderer.prevSection?.()
 
-window.nextSection = () => reader.view.renderer.nextSection()
+window.nextSection = () => reader.view.renderer.nextSection?.()
 
 window.initTts = () => reader.view.initTTS()
 
@@ -2013,6 +2290,7 @@ window.closeFootNote = () => {
 window.readingFeatures = (rules) => {
   readingRules = { ...readingRules, ...rules }
   reader.readingFeatures()
+  reader.view.renderer.refreshChapterPreviews?.()
 }
 
 window.pullUp = () => {
